@@ -38,6 +38,7 @@ class sphere : public hittable {
         vec3 outward_normal = (rec.p - center) / radius;
         rec.set_face_normal(r, outward_normal);
         rec.mat = mat.get();
+        rec.object_id = -1;
 
         return true;
     }

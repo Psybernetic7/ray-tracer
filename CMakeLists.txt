@@ -93,7 +93,8 @@ if(BUILD_TESTING)
         tests/test_terrain.cc
         tests/test_analysis.cc
         tests/test_dem.cc
-        tests/test_studio.cc)
+        tests/test_studio.cc
+        tests/test_city.cc)
     target_link_libraries(tests PRIVATE engine third_party)
     target_include_directories(tests PRIVATE apps/web/native)
     set_project_warnings(tests)
@@ -110,4 +111,12 @@ if(BUILD_TESTING)
     add_test(NAME place_analyze
              COMMAND rt-cli analyze --place matterhorn --res 64 --grid 16 --day-step 30
                      --no-render --out ${CMAKE_BINARY_DIR}/smoke-analyze.png)
+
+    # A bundled city: OSM buildings parsed, extruded onto the terrain, rendered, then animated.
+    add_test(NAME city_render
+             COMMAND rt-cli --city vienna --res 96 --width 48 --spp 1 --day 172 --hour 10 --quiet
+                     --out ${CMAKE_BINARY_DIR}/smoke-city.png)
+    add_test(NAME city_animate
+             COMMAND rt-cli --city sf-russian-hill --res 64 --width 32 --spp 1 --animate 355
+                     --frames 3 --quiet --out ${CMAKE_BINARY_DIR}/smoke-city.gif)
 endif()

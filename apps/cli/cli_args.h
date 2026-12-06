@@ -96,6 +96,9 @@ inline parse_result parse_terrain_option(const std::string& arg, arg_cursor& arg
 
     dem_options& dem = opts.dem;
     if (arg == "--place")      return result(args.value(dem.place));
+    if (arg == "--city")       return result(args.value(dem.city));
+    if (arg == "--buildings")  { dem.buildings = true; return parse_result::ok; }
+    if (arg == "--osm-cache")  return result(args.value(dem.osm_cache_dir));
     if (arg == "--center")     return result(read_center(args, dem));
     if (arg == "--extent")     return result(args.read_real(dem.extent_km, true));
     if (arg == "--zoom")       return result(args.read_int(dem.zoom, 0) && dem.zoom <= dem_max_zoom);
@@ -125,6 +128,11 @@ inline const char* terrain_usage =
     "  --exaggerate F    vertical exaggeration (default 1)\n"
     "  --download        fetch tiles for a --place instead of using its bundled copy\n"
     "  --tile-cache DIR  where downloaded tiles are kept (default tile-cache)\n"
-    "  --save-dem PATH   also write the region's elevations as a Terrarium .png\n";
+    "  --save-dem PATH   also write the region's elevations as a Terrarium .png\n"
+    "\n"
+    "Cities (OpenStreetMap buildings on real terrain):\n"
+    "  --city NAME       vienna | manhattan | sf-russian-hill (bundled, works offline)\n"
+    "  --buildings       with --center: also fetch buildings (keep --extent to 2 km or less)\n"
+    "  --osm-cache DIR   where Overpass responses are kept (default osm-cache)\n";
 
 #endif

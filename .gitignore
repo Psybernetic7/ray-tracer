@@ -15,14 +15,19 @@ main
 /*.png
 !/image.png
 /*.ppm
+/*.gif
 *.csv
 
 # Elevation tiles downloaded by rt-cli --center / --download (re-downloadable, ~100 KB each).
 tile-cache/
 
-# Browser app: dependencies, the WebAssembly build, copied places data and the built site.
+# OpenStreetMap buildings fetched by rt-cli --buildings (Overpass API responses, re-fetchable).
+osm-cache/
+
+# Browser app: dependencies, the WebAssembly build, copied places and cities data, and the built site.
 build-web/
 apps/web/node_modules/
 apps/web/dist/
 apps/web/public/wasm/
 apps/web/public/places/
+apps/web/public/cities/

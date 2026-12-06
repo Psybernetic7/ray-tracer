@@ -4,6 +4,7 @@
 #include "geometry/hittable_list.h"
 #include "geometry/triangle.h"
 
+#include <algorithm>
 #include <vector>
 
 
@@ -55,6 +56,46 @@ class heightfield {
 
         // The surface is y = h(x,z), whose gradient gives the normal (-dh/dx, 1, -dh/dz).
         return unit_vector(vec3(-dhdx, 1.0, -dhdz));
+    }
+
+    // Height at any world x,z, bilinear between the four surrounding vertices and clamped to
+    // the field's edge. The mesh splits each cell into two flat triangles instead, so this can
+    // differ from the rendered surface by a fraction of the cell's relief: fine for seating a
+    // building, not for placing a ray origin (analysis_grid drops a ray for that).
+    double height_at(double x, double z) const {
+        const double fi = std::fmin(std::fmax((x + 0.5*extent_x) / cell_x(), 0.0), grid_cols - 1.0);
+        const double fj = std::fmin(std::fmax((z + 0.5*extent_z) / cell_z(), 0.0), grid_rows - 1.0);
+        const int i0 = std::min(int(fi), grid_cols - 2), j0 = std::min(int(fj), grid_rows - 2);
+        const double tx = fi - i0, tz = fj - j0;
+        const double top    = (1 - tx)*at(i0, j0)     + tx*at(i0 + 1, j0);
+        const double bottom = (1 - tx)*at(i0, j0 + 1) + tx*at(i0 + 1, j0 + 1);
+        return (1 - tz)*top + tz*bottom;
+    }
+
+    // Blurs the heights with `passes` box filters `radius` vertices wide in each direction (three
+    // passes come close to a Gaussian). For grids finer than their source data: a 3 m elevation
+    // model resampled to 1 m carries its rounding steps as visible terraces, and no real detail.
+    void smooth(int radius, int passes = 3) {
+        if (radius < 1) return;
+        std::vector<double> tmp(heights.size());
+        auto blur = [&](bool along_x) {
+            const int n = along_x ? grid_cols : grid_rows, lines = along_x ? grid_rows : grid_cols;
+            for (int line = 0; line < lines; line++) {
+                for (int k = 0; k < n; k++) {
+                    double sum = 0;
+                    for (int d = -radius; d <= radius; d++) {
+                        const int m = std::min(std::max(k + d, 0), n - 1);  // Edges repeat
+                        sum += along_x ? at(m, line) : at(line, m);
+                    }
+                    tmp[along_x ? index(k, line) : index(line, k)] = sum / (2 * radius + 1);
+                }
+            }
+            heights.swap(tmp);
+        };
+        for (int p = 0; p < passes; p++) {
+            blur(true);
+            blur(false);
+        }
     }
 
     interval height_range() const {

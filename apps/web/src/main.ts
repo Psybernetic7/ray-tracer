@@ -25,6 +25,7 @@ const ui = {
   lat: $<HTMLInputElement>('lat'),
   lon: $<HTMLInputElement>('lon'),
   extent: $<HTMLInputElement>('extent'),
+  buildings: $<HTMLInputElement>('buildings'),
   loadRegion: $<HTMLButtonElement>('load-region'),
   presets: $('region-presets'),
   resolution: $<HTMLSelectElement>('resolution'),
@@ -46,6 +47,7 @@ const ui = {
   save: $<HTMLButtonElement>('save'),
   stats: $('stats'),
   attribution: $('attribution'),
+  osmAttribution: $('osm-attribution'),
   placeLabel: $('place-label'),
   placeDetail: $('place-detail'),
   status: $('status'),
@@ -70,6 +72,20 @@ const REGION_PRESETS = [
   { label: 'Table Mountain', lat: -33.9628, lon: 18.4098, extentKm: 10 },
 ];
 
+// City blocks for "Anywhere on Earth" with buildings: the buildings come live from OpenStreetMap.
+const CITY_PRESETS = [
+  { label: 'Chicago Loop', lat: 41.8819, lon: -87.6278, extentKm: 0.6 },
+  { label: 'City of London', lat: 51.5136, lon: -0.089, extentKm: 0.5 },
+  { label: 'Hong Kong Central', lat: 22.281, lon: 114.159, extentKm: 0.6 },
+  { label: 'Sydney CBD', lat: -33.8675, lon: 151.207, extentKm: 0.6 },
+];
+
+// The area slider covers mountain ranges, or city blocks when buildings are on.
+const EXTENT_RANGES = {
+  terrain: { min: 2, max: 40, step: 1, value: 20 },
+  city: { min: 0.2, max: 2, step: 0.1, value: 0.6 },
+};
+
 const MODE_NOTES: Record<Mode, string> = {
   render: 'Sunlight for any date and time at this latitude. Every shadow is a ray traced toward the sun’s disk.',
   'sun-hours':
@@ -90,6 +106,7 @@ const state = {
   orbit: { ...DEFAULT_ORBIT },
   info: null as Info | null,
   places: [] as PlaceInfo[],
+  cities: [] as PlaceInfo[],
   regionLabel: '',
   playing: 0,
   lastFrame: { width: 0, height: 0, samples: 0 },
@@ -108,6 +125,7 @@ send({
   type: 'init',
   wasmBase: `${siteBase}wasm/`,
   placesBase: `${siteBase}places/`,
+  citiesBase: `${siteBase}cities/`,
   threaded: state.threaded,
   threads: hardwareThreads,
 });
@@ -119,6 +137,7 @@ worker.onmessage = (event: MessageEvent<FromWorker>) => {
       state.ready = true;
       state.threads = msg.threads;
       state.places = msg.places;
+      state.cities = msg.cities;
       onReady();
       break;
     case 'status':
@@ -148,14 +167,21 @@ worker.onmessage = (event: MessageEvent<FromWorker>) => {
 worker.onerror = (event) => setStatus(`The engine failed to start: ${event.message || 'unknown error'}`, false, true);
 
 function onReady() {
-  // The bundled places, between the fractal option and "Anywhere".
+  // The bundled places and cities, between the fractal option and "Anywhere".
   const anywhere = ui.source.querySelector('option[value="anywhere"]');
-  for (const place of state.places) {
-    const option = document.createElement('option');
-    option.value = `place:${place.name}`;
-    option.textContent = place.label;
-    ui.source.insertBefore(option, anywhere);
-  }
+  const group = (label: string, prefix: string, items: PlaceInfo[]) => {
+    const optgroup = document.createElement('optgroup');
+    optgroup.label = label;
+    for (const item of items) {
+      const option = document.createElement('option');
+      option.value = `${prefix}:${item.name}`;
+      option.textContent = item.label;
+      optgroup.append(option);
+    }
+    ui.source.insertBefore(optgroup, anywhere);
+  };
+  group('Mountains', 'place', state.places);
+  group('Cities, with buildings', 'city', state.cities);
   if (!state.threaded || state.threads < 4) ui.quality.value = '0.5';
 
   sendSize();
@@ -247,17 +273,24 @@ function compass(azimuth: number) {
   return names[Math.round(azimuth / 45) % 8];
 }
 
+// "400 m square" for a city block, "16 km square" for a mountain range.
+const areaText = (km: number) => (km < 1 ? `${fmt(km * 1000)} m square` : `${km.toFixed(km < 10 ? 1 : 0).replace(/\.0$/, '')} km square`);
+
 function showInfo(info: Info, legend: number[][], mode: Mode) {
   if (!info.hasTerrain) return;
   const range = `${fmt(info.minElevation)}–${fmt(info.maxElevation)} m`;
-  if (info.real) {
+  if (info.hasBuildings) {
     ui.placeLabel.textContent = info.label;
-    ui.placeDetail.textContent = `${info.sizeKm.toFixed(0)} km square · ${range} · ${latLon(info.latitude, 0).split(' ')[0]}`;
+    ui.placeDetail.textContent = `${areaText(info.sizeKm)} · ${fmt(info.buildings)} buildings · ${latLon(info.latitude, 0).split(' ')[0]}`;
+  } else if (info.real) {
+    ui.placeLabel.textContent = info.label;
+    ui.placeDetail.textContent = `${areaText(info.sizeKm)} · ${range} · ${latLon(info.latitude, 0).split(' ')[0]}`;
   } else {
     ui.placeLabel.textContent = `Fractal range · seed ${ui.seed.value}`;
-    ui.placeDetail.textContent = `${info.sizeKm.toFixed(0)} km square · ${range}`;
+    ui.placeDetail.textContent = `${areaText(info.sizeKm)} · ${range}`;
   }
   ui.attribution.hidden = !info.real;
+  ui.osmAttribution.hidden = !info.hasBuildings;
   updateModeControls();
 
   // The legend, drawn from the engine's own colormap.
@@ -302,6 +335,8 @@ function updateStats() {
   ];
   if (info?.hasTerrain) {
     rows.push(['Triangles', fmt(info.triangles)]);
+    if (info.hasBuildings)
+      rows.push(['Buildings', `${fmt(info.buildings)} · ${fmt(info.buildingsTagged)} with measured heights`]);
     rows.push(['Terrain + mesh', ms(info.terrainSeconds)]);
     rows.push(['BVH build', ms(info.bvhSeconds)]);
     if (info.gridSeconds > 0) rows.push(['Analysis grid', ms(info.gridSeconds)]);
@@ -342,8 +377,10 @@ function onPick(purpose: 'hover' | 'click', pick: Pick, moved: boolean) {
   }
 }
 
+const HEIGHT_SOURCES = { tagged: 'measured', levels: 'from its storeys', guessed: 'estimated' };
+
 function showReadout(pick: Pick) {
-  if (!pick.onTerrain) {
+  if (!pick.onTerrain && pick.building < 0) {
     ui.readout.hidden = true;
     return;
   }
@@ -352,6 +389,10 @@ function showReadout(pick: Pick) {
     if (state.mode === 'sun-hours') parts.push(`<strong>${fmt(pick.value)}</strong> sun-hours a year`);
     else if (state.mode === 'irradiance') parts.push(`<strong>${fmt(pick.value)}</strong> kWh/m² a year`);
     else parts.push(pick.value >= 0.5 ? '<strong>Visible</strong> from the marker' : '<strong>Hidden</strong> from the marker');
+  }
+  if (pick.building >= 0 && pick.buildingHeight !== undefined) {
+    const source = HEIGHT_SOURCES[pick.heightSource ?? 'guessed'];
+    parts.push(`${parts.length ? 'building' : 'Building'} ${fmt(pick.buildingHeight)} m tall (${source})`);
   }
   parts.push(`${fmt(pick.elevation)} m`);
   if (pick.geo) parts.push(latLon(pick.lat, pick.lon));
@@ -503,6 +544,11 @@ function currentTerrain(): TerrainRequest | null {
     const place = state.places.find((p) => p.name === name);
     return { kind: 'place', name, label: place?.label ?? name, resolution };
   }
+  if (source.startsWith('city:')) {
+    const name = source.slice('city:'.length);
+    const city = state.cities.find((c) => c.name === name);
+    return { kind: 'city', name, label: city?.label ?? name, resolution };
+  }
   const lat = Number(ui.lat.value);
   const lon = Number(ui.lon.value);
   if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 80 || Math.abs(lon) > 180) {
@@ -516,6 +562,7 @@ function currentTerrain(): TerrainRequest | null {
     extentKm: Number(ui.extent.value),
     label: state.regionLabel || latLon(lat, lon),
     resolution,
+    buildings: ui.buildings.checked,
   };
 }
 
@@ -547,27 +594,44 @@ for (const [input, digits] of [[ui.ridge, 2], [ui.warp, 2], [ui.height, 1]] as c
 }
 
 const extentOut = $('extent-out');
-const showExtent = () => (extentOut.textContent = `${ui.extent.value} km square`);
+const showExtent = () => (extentOut.textContent = areaText(Number(ui.extent.value)));
 showExtent();
 ui.extent.addEventListener('input', showExtent);
 for (const input of [ui.lat, ui.lon, ui.extent]) input.addEventListener('input', () => (state.regionLabel = ''));
 ui.loadRegion.addEventListener('click', requestTerrain);
 
-for (const preset of REGION_PRESETS) {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'btn';
-  button.textContent = preset.label;
-  button.addEventListener('click', () => {
-    ui.lat.value = String(preset.lat);
-    ui.lon.value = String(preset.lon);
-    ui.extent.value = String(preset.extentKm);
-    showExtent();
-    state.regionLabel = preset.label;
-    requestTerrain();
-  });
-  ui.presets.append(button);
+// Example places: mountain ranges, or city blocks when buildings are on.
+function showPresets() {
+  const presets = ui.buildings.checked ? CITY_PRESETS : REGION_PRESETS;
+  ui.presets.replaceChildren(
+    ...presets.map((preset) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn';
+      button.textContent = preset.label;
+      button.addEventListener('click', () => {
+        ui.lat.value = String(preset.lat);
+        ui.lon.value = String(preset.lon);
+        ui.extent.value = String(preset.extentKm);
+        showExtent();
+        state.regionLabel = preset.label;
+        requestTerrain();
+      });
+      return button;
+    }),
+  );
 }
+showPresets();
+
+ui.buildings.addEventListener('change', () => {
+  const range = ui.buildings.checked ? EXTENT_RANGES.city : EXTENT_RANGES.terrain;
+  ui.extent.min = String(range.min);
+  ui.extent.max = String(range.max);
+  ui.extent.step = String(range.step);
+  ui.extent.value = String(range.value);
+  showExtent();
+  showPresets();
+});
 
 // --- Mode and sun controls ----------------------------------------------------------------
 

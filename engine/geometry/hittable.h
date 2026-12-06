@@ -16,6 +16,7 @@ class hit_record {
     const material* mat;
     double t;
     double u = 0, v = 0;  // Surface coordinates at the hit point (barycentric on a triangle)
+    int object_id = -1;   // Which building was hit; -1 for terrain and everything else
     bool front_face;
 
     void set_face_normal(const ray& r, const vec3& outward_normal) {

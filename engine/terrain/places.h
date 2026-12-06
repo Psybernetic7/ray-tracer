@@ -11,6 +11,7 @@
 enum class terrain_palette {
     alpine,  // Grass, grey rock, snow: the fractal terrain's default
     desert,  // Sand and red sandstone, no snow
+    urban,   // Paved grey ground under buildings, no snow
 };
 
 struct place {

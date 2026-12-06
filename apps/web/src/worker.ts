@@ -14,6 +14,8 @@ import { MODE_INDEX } from './protocol';
 interface Studio {
   generate(seed: number, ridge: number, warp: number, height: number, resolution: number): void;
   loadPlace(name: string, png: Uint8Array, resolution: number): boolean;
+  loadCity(name: string, png: Uint8Array, osmJson: string, resolution: number): boolean;
+  setRegionBuildings(osmJson: string): boolean;
   beginRegion(lat: number, lon: number, extentKm: number, resolution: number): { z: number; x: number; y: number }[];
   addTile(x: number, y: number, png: Uint8Array): boolean;
   finishRegion(label: string): boolean;
@@ -40,10 +42,17 @@ interface Studio {
 }
 
 interface StudioModule {
-  Studio: { new (threads: number): Studio; places(): PlaceInfo[] };
+  Studio: {
+    new (threads: number): Studio;
+    places(): PlaceInfo[];
+    cities(): PlaceInfo[];
+    overpassQuery(lat: number, lon: number, extentKm: number): string;
+  };
 }
 
 const TILE_URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium';
+const OVERPASS_URL = 'https://overpass-api.de/api/interpreter';
+const MAX_BUILDING_EXTENT_KM = 2; // Overpass etiquette; the triangles add up too
 const MAX_TILES = 64;          // A guard against an enormous region
 const PREVIEW_DIVISOR = 4;     // The first frame after a change is a quarter of the size
 const MAX_SAMPLES = 256;       // Stop refining here and let the CPU rest
@@ -53,7 +62,9 @@ const scope = self as unknown as DedicatedWorkerGlobalScope;
 const post = (msg: FromWorker, transfer: Transferable[] = []) => scope.postMessage(msg, transfer);
 
 let studio: Studio | null = null;
+let studioClass: StudioModule['Studio'] | null = null;
 let placesBase = '';
+let citiesBase = '';
 let mode: Mode = 'render';
 let size = { width: 640, height: 360 };
 let hasTerrain = false;
@@ -69,6 +80,7 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
   if (msg.type === 'init') {
     init(msg.wasmBase, msg.threaded, msg.threads).catch(fail);
     placesBase = msg.placesBase;
+    citiesBase = msg.citiesBase;
     return;
   }
   if (msg.type === 'terrain') {
@@ -128,7 +140,13 @@ async function init(wasmBase: string, threaded: boolean, threads: number) {
   };
   const module = await createStudio();
   studio = new module.Studio(threaded ? threads : 1);
-  post({ type: 'ready', threads: threaded ? threads : 1, places: module.Studio.places() });
+  studioClass = module.Studio;
+  post({
+    type: 'ready',
+    threads: threaded ? threads : 1,
+    places: module.Studio.places(),
+    cities: module.Studio.cities(),
+  });
 }
 
 function fail(err: unknown) {
@@ -236,6 +254,38 @@ async function fetchBytes(url: string): Promise<Uint8Array> {
   return new Uint8Array(await response.arrayBuffer());
 }
 
+async function fetchText(url: string): Promise<string> {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`could not download ${url} (${response.status})`);
+  return response.text();
+}
+
+const wait = (seconds: number) => new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+
+// Every building in the region, from the Overpass API. The public server turns requests away
+// with 429/502/503/504 when it is busy and asks clients to back off and retry, so this does.
+async function fetchBuildings(lat: number, lon: number, extentKm: number, current: () => boolean): Promise<string> {
+  const query = studioClass!.overpassQuery(lat, lon, extentKm);
+  let delay = 4;
+  for (let attempt = 0; ; attempt++) {
+    const response = await fetch(OVERPASS_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: `data=${encodeURIComponent(query)}`,
+    });
+    if (response.ok) {
+      const text = await response.text();
+      if (text.trimStart().startsWith('{')) return text;
+    }
+    const busy = [429, 502, 503, 504].includes(response.status);
+    if (!busy || attempt >= 4 || !current())
+      throw new Error(`OpenStreetMap's Overpass server didn't send the buildings (${response.status}). Try again in a minute, or pick a bundled city.`);
+    post({ type: 'status', text: `The buildings server is busy; retrying in ${delay} s…`, busy: true });
+    await wait(delay);
+    delay *= 2;
+  }
+}
+
 async function loadTerrain(request: TerrainRequest) {
   if (!studio) return;
   const id = ++loadSeq;
@@ -255,10 +305,29 @@ async function loadTerrain(request: TerrainRequest) {
       if (!current()) return;
       post({ type: 'status', text: 'Building the mesh…', busy: true });
       if (!studio.loadPlace(request.name, png, request.resolution)) throw new Error(studio.error());
+    } else if (request.kind === 'city') {
+      post({ type: 'status', text: `Loading ${request.label}…`, busy: true });
+      const [png, osm] = await Promise.all([
+        fetchBytes(`${citiesBase}${request.name}.png`),
+        fetchText(`${citiesBase}${request.name}.json`),
+      ]);
+      if (!current()) return;
+      post({ type: 'status', text: 'Raising the buildings…', busy: true });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (!current()) return;
+      if (!studio.loadCity(request.name, png, osm, request.resolution)) throw new Error(studio.error());
     } else {
+      if (request.buildings && request.extentKm > MAX_BUILDING_EXTENT_KM)
+        throw new Error(`Buildings are fetched for areas up to ${MAX_BUILDING_EXTENT_KM} km across; make the area smaller.`);
       const tiles = studio.beginRegion(request.lat, request.lon, request.extentKm, request.resolution);
       if (tiles.length > MAX_TILES)
         throw new Error(`That area needs ${tiles.length} elevation tiles; make it smaller or lower the detail.`);
+
+      // The buildings come from a different server; ask for them while the tiles download.
+      const buildings = request.buildings
+        ? fetchBuildings(request.lat, request.lon, request.extentKm, current)
+        : Promise.resolve('');
+      buildings.catch(() => {}); // Reported when awaited below; never an unhandled rejection
 
       // A few downloads at a time; each tile is about 100 KB, and the browser caches them.
       let done = 0;
@@ -274,6 +343,12 @@ async function loadTerrain(request: TerrainRequest) {
       };
       await Promise.all(Array.from({ length: Math.min(6, tiles.length) }, worker));
       if (!current()) return;
+      if (request.buildings) {
+        post({ type: 'status', text: 'Waiting for OpenStreetMap buildings…', busy: true });
+        const osm = await buildings;
+        if (!current()) return;
+        if (!studio.setRegionBuildings(osm)) throw new Error(studio.error());
+      }
       post({ type: 'status', text: 'Building the mesh…', busy: true });
       await new Promise((resolve) => setTimeout(resolve, 0));
       if (!current()) return;

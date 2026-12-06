@@ -109,6 +109,12 @@ struct geo_region {
         lon_out = lon + east_m / (earth_radius_m * std::cos(lat_out * pi / 180.0)) * 180.0 / pi;
     }
 
+    // The inverse of offset: how far east and north of the centre a latitude/longitude lies.
+    void local(double lat_in, double lon_in, double& east_m, double& north_m) const {
+        north_m = (lat_in - lat) * pi / 180.0 * earth_radius_m;
+        east_m  = (lon_in - lon) * pi / 180.0 * earth_radius_m * std::cos(lat_in * pi / 180.0);
+    }
+
     // Grid vertex (i,j) of a res x res grid over the region: i west to east, j north to south,
     // the same orientation as the heightfield (north at -z).
     void vertex(int i, int j, int resolution, double& lat_out, double& lon_out) const {

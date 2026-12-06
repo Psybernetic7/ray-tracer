@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Terrain &amp; Sun Studio</title>
-    <meta name="description" content="A C++ ray tracer compiled to WebAssembly: generate or load real terrain, light it with the real sun, and map sun-hours, solar energy and what can be seen from any point." />
+    <meta name="description" content="A C++ ray tracer compiled to WebAssembly: real terrain and real city blocks lit by the real sun, with maps of sun-hours, solar energy on the ground and on roofs, and what can be seen from any point." />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='22' cy='10' r='5' fill='%23f5b041'/%3E%3Cpath d='M1 28 11 13l6 8 4-5 10 12z' fill='%235d8aa8'/%3E%3C/svg%3E" />
     <!-- Lets GitHub Pages, which can't send custom headers, unlock threads (see the file). -->
     <script src="./coi-serviceworker.js"></script>
@@ -40,7 +40,7 @@
       <aside class="panel">
         <header class="panel-head">
           <h1>Terrain &amp; Sun Studio</h1>
-          <p>A C++ ray tracer running in your browser. Every pixel and every map is traced on your own CPU.</p>
+          <p>A C++ ray tracer running in your browser, from mountain ranges down to city rooftops. Every pixel and every map is traced on your own CPU.</p>
         </header>
 
         <section class="group" aria-labelledby="terrain-h">
@@ -80,6 +80,10 @@
               <label class="field"><span>Latitude</span><input id="lat" type="number" min="-80" max="80" step="0.0001" value="27.9881" /></label>
               <label class="field"><span>Longitude</span><input id="lon" type="number" min="-180" max="180" step="0.0001" value="86.9250" /></label>
             </div>
+            <label class="check">
+              <input id="buildings" type="checkbox" />
+              <span>Buildings from OpenStreetMap <small>(areas up to 2 km)</small></span>
+            </label>
             <label class="field slider">
               <span>Area <output id="extent-out"></output></span>
               <input id="extent" type="range" min="2" max="40" step="1" value="20" />
@@ -167,6 +171,7 @@
         </details>
 
         <footer class="panel-foot">
+          <p id="osm-attribution" hidden>Buildings © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>, ODbL.</p>
           <p id="attribution" hidden>Elevation: <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noopener">AWS Terrain Tiles</a> (Mapzen/Tilezen) from USGS 3DEP, SRTM, GMTED2010, EU-DEM, ETOPO1 and others.</p>
           <p><a href="https://github.com/Psybernetic7/ray-tracer" target="_blank" rel="noopener">Source on GitHub</a> · C++17 → WebAssembly</p>
         </footer>

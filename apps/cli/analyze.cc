@@ -413,15 +413,17 @@ int run_analyze(int argc, char* argv[]) {
     std::fprintf(stderr, "Wrote %s and %s\n", map_path.c_str(), csv_path.c_str());
     if (dem.loaded())
         std::fprintf(stderr, "%s\n", dem_attribution);
+    if (dem.has_buildings())
+        std::fprintf(stderr, "%s\n", osm_attribution);
 
     if (!opts.render)
         return 0;
 
     // 3D render with the result painted onto the terrain.
     const bool is_viewshed = opts.mode == "viewshed";
-    model.material->overlay = [&result, &colors](double u, double v, const color& base) {
+    model.set_overlay([&result, &colors](double u, double v, const color& base) {
         return overlay_albedo(colors, result.sample(u, v), base);
-    };
+    });
 
     camera cam;
     hittable_list world(mesh);

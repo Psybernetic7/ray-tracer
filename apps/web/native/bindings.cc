@@ -73,6 +73,18 @@ class web_studio {
         return true;
     }
 
+    // A bundled city: its elevation PNG's bytes and its Overpass response as text.
+    bool load_city(const std::string& name, const val& png, const std::string& osm_json, int resolution) {
+        const city* c = find_city(name.c_str());
+        if (!c) {
+            last_error = "unknown city: " + name;
+            return false;
+        }
+        auto grid = make_shared<dem_grid>();
+        if (!decode_terrarium_png(png, *grid, last_error)) return false;
+        return s.load_city(*c, grid, osm_json, resolution, last_error);
+    }
+
     // Returns the tiles to fetch, as [{z, x, y}, ...].
     val begin_region(double lat, double lon, double extent_km, int resolution) {
         val list = val::array();
@@ -98,7 +110,17 @@ class web_studio {
         return true;
     }
 
+    bool set_region_buildings(const std::string& osm_json) {
+        return s.set_region_buildings(osm_json, last_error);
+    }
+
     bool finish_region(const std::string& label) { return s.finish_region(label, last_error); }
+
+    // The Overpass QL for every building in a region, so the page asks for exactly what the
+    // engine will parse.
+    static std::string overpass_query_for(double lat, double lon, double extent_km) {
+        return overpass_query(geo_region{lat, lon, extent_km * 1000});
+    }
 
     std::string error() const { return last_error; }
 
@@ -140,6 +162,12 @@ class web_studio {
         o.set("lat", p.lat);
         o.set("lon", p.lon);
         o.set("value", p.value);  // NaN arrives as NaN
+        o.set("building", p.building);
+        if (p.building >= 0) {
+            o.set("osmId", double(p.osm_id));  // Exact: OSM ids are far below 2^53
+            o.set("buildingHeight", p.building_height_m);
+            o.set("heightSource", std::string(height_source_name(p.height_from)));
+        }
         return o;
     }
 
@@ -156,6 +184,9 @@ class web_studio {
         o.set("maxElevation", s.max_elevation_m());
         o.set("latitude", s.latitude());
         o.set("triangles", double(st.triangles));
+        o.set("hasBuildings", s.has_buildings());
+        o.set("buildings", double(st.buildings));
+        o.set("buildingsTagged", double(st.buildings_tagged));
         o.set("terrainSeconds", st.terrain_seconds);
         o.set("bvhSeconds", st.bvh_seconds);
         o.set("gridSeconds", st.grid_seconds);
@@ -216,6 +247,22 @@ class web_studio {
         return list;
     }
 
+    // The bundled cities, in the same shape as places().
+    static val cities() {
+        val list = val::array();
+        int k = 0;
+        for (const city& c : known_cities) {
+            val o = val::object();
+            o.set("name", std::string(c.name));
+            o.set("label", std::string(c.label));
+            o.set("lat", c.lat);
+            o.set("lon", c.lon);
+            o.set("extentKm", c.extent_km);
+            list.set(k++, o);
+        }
+        return list;
+    }
+
   private:
     studio s;
     std::string last_error;
@@ -226,6 +273,10 @@ EMSCRIPTEN_BINDINGS(studio_module) {
     emscripten::class_<web_studio>("Studio")
         .constructor<int>()
         .class_function("places", &web_studio::places)
+        .class_function("cities", &web_studio::cities)
+        .class_function("overpassQuery", &web_studio::overpass_query_for)
+        .function("loadCity", &web_studio::load_city)
+        .function("setRegionBuildings", &web_studio::set_region_buildings)
         .function("generate", &web_studio::generate)
         .function("loadPlace", &web_studio::load_place)
         .function("beginRegion", &web_studio::begin_region)

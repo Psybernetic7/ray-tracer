@@ -210,3 +210,56 @@ TEST_CASE("Studio guesses a snow line from the latitude") {
     CHECK(studio::typical_snow_line_m(28) > 5000);                     // Everest's flanks
     CHECK(studio::typical_snow_line_m(70) < 1000);
 }
+
+TEST_CASE("Studio loads a city: buildings stand on the ground, picks find them, roofs get analysed") {
+    const city& vienna = *find_city("vienna");
+    const geo_region region{vienna.lat, vienna.lon, vienna.extent_km * 1000};
+
+    // Flat ground at 170 m, and one 30 m tower 40 x 40 m at the centre.
+    auto grid = make_shared<dem_grid>(64, 64);
+    for (float& m : grid->metres) m = 170;
+    std::string geometry = "[";
+    const double corners[5][2] = {{-20, -20}, {20, -20}, {20, 20}, {-20, 20}, {-20, -20}};
+    for (int k = 0; k < 5; k++) {
+        double lat, lon;
+        region.offset(corners[k][0], corners[k][1], lat, lon);
+        char node[96];
+        std::snprintf(node, sizeof node, "%s{\"lat\":%.8f,\"lon\":%.8f}", k ? "," : "", lat, lon);
+        geometry += node;
+    }
+    geometry += "]";
+    const std::string json = "{\"elements\":[{\"type\":\"way\",\"id\":77,\"tags\":{\"building\":\"yes\","
+                             "\"height\":\"30\"},\"geometry\":" + geometry + "}]}";
+
+    studio s(2);
+    std::string error;
+    CHECK_FALSE(s.load_city(vienna, grid, "not json", 64, error));
+    CHECK_FALSE(error.empty());
+    REQUIRE(s.load_city(vienna, grid, json, 64, error));
+    CHECK(s.has_buildings());
+    CHECK(s.statistics().buildings == 1);
+    CHECK(s.statistics().buildings_tagged == 1);
+    CHECK(s.label() == vienna.label);
+
+    // Looking straight down from overhead onto the centre: the roof, 30 m above the ground.
+    s.set_size(64, 64);
+    s.set_orbit(180, 89, 1.0);
+    const pick_result roof = s.pick(0.5, 0.5);
+    REQUIRE(roof.hit);
+    CHECK(roof.on_terrain);  // Roofs are surface: analysed, and an observer can stand there
+    CHECK(roof.building == 0);
+    CHECK(roof.osm_id == 77);
+    CHECK(roof.building_height_m == 30);
+    CHECK(roof.height_from == height_source::tagged);
+    CHECK(roof.elevation_m == doctest::Approx(200).epsilon(0.002));
+
+    // Sun-hours: the roof is open to the whole sky, so it gets the most sun in the block.
+    s.set_grid_size(32);
+    s.set_mode(studio_mode::sun_hours);
+    s.run_analysis();
+    REQUIRE(s.has_result());
+    const pick_result analysed = s.pick(0.5, 0.5);
+    CHECK(analysed.value == doctest::Approx(s.result_range().max).epsilon(0.01));
+    s.render_pass(1);
+    CHECK(lit_pixels(s.rgba()) > 0);
+}

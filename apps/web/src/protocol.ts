@@ -10,7 +10,16 @@ export const MODE_INDEX: Record<Mode, number> = { render: 0, 'sun-hours': 1, irr
 export type TerrainRequest =
   | { kind: 'fractal'; seed: number; ridge: number; warp: number; height: number; resolution: number }
   | { kind: 'place'; name: string; label: string; resolution: number }
-  | { kind: 'region'; lat: number; lon: number; extentKm: number; label: string; resolution: number };
+  | { kind: 'city'; name: string; label: string; resolution: number }
+  | {
+      kind: 'region';
+      lat: number;
+      lon: number;
+      extentKm: number;
+      label: string;
+      resolution: number;
+      buildings: boolean; // Also fetch OpenStreetMap buildings (small areas only)
+    };
 
 export interface PlaceInfo {
   name: string;
@@ -22,7 +31,7 @@ export interface PlaceInfo {
 
 // Page -> worker
 export type ToWorker =
-  | { type: 'init'; wasmBase: string; placesBase: string; threaded: boolean; threads: number }
+  | { type: 'init'; wasmBase: string; placesBase: string; citiesBase: string; threaded: boolean; threads: number }
   | { type: 'terrain'; terrain: TerrainRequest }
   | { type: 'size'; width: number; height: number }
   | { type: 'orbit'; azimuth: number; elevation: number; distance: number }
@@ -44,6 +53,9 @@ export interface Info {
   maxElevation: number;
   latitude: number;
   triangles: number;
+  hasBuildings: boolean;
+  buildings: number;
+  buildingsTagged: number; // With a measured height; the rest come from storeys or a guess
   terrainSeconds: number;
   bvhSeconds: number;
   gridSeconds: number;
@@ -71,11 +83,15 @@ export interface Pick {
   lat: number;
   lon: number;
   value: number; // NaN without an analysis
+  building: number; // -1 unless a building was hit
+  osmId?: number;
+  buildingHeight?: number;
+  heightSource?: 'tagged' | 'levels' | 'guessed';
 }
 
 // Worker -> page
 export type FromWorker =
-  | { type: 'ready'; threads: number; places: PlaceInfo[] }
+  | { type: 'ready'; threads: number; places: PlaceInfo[]; cities: PlaceInfo[] }
   | { type: 'status'; text: string; busy: boolean }
   | { type: 'error'; message: string }
   | { type: 'info'; info: Info; legend: number[][]; mode: Mode }

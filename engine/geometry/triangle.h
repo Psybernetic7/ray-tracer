@@ -78,11 +78,16 @@ class triangle : public hittable {
         rec.v = b0*uv0[1] + b1*uv1[1] + b2*uv2[1];
         rec.set_face_normal(r, unit_vector(b0*n0 + b1*n1 + b2*n2));
         rec.mat = mat.get();
+        rec.object_id = id;
 
         return true;
     }
 
     aabb bounding_box() const override { return bbox; }
+
+    // Tags the triangle as part of an object (a building), reported back on every hit. Lets a
+    // click or an analysis cell say which building it landed on without a lookup structure.
+    void set_object_id(int object_id) { id = object_id; }
 
   private:
     point3 v0;      // First vertex
@@ -91,6 +96,7 @@ class triangle : public hittable {
     shared_ptr<material> mat;
     double uv0[2], uv1[2], uv2[2];
     aabb   bbox;
+    int    id = -1;
 };
 
 #endif

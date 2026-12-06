@@ -54,6 +54,26 @@ inline solar_position sun_position(double latitude_degrees, double day_of_year, 
     return pos;
 }
 
+// Sunrise and sunset in local solar hours for a day, found by stepping through the day a minute
+// at a time (1,440 evaluations, nothing next to a render). Returns false if the sun never rises
+// (polar night); in polar day the sun never sets and the whole day, 0 to 24, comes back.
+inline bool sunrise_sunset(double latitude_degrees, double day_of_year, double& sunrise, double& sunset) {
+    constexpr int steps = 24 * 60;
+    sunrise = sunset = -1;
+    bool was_up = sun_position(latitude_degrees, day_of_year, 0).elevation > 0;
+    if (was_up) sunrise = 0;
+    for (int k = 1; k <= steps; k++) {
+        const double hour = 24.0 * k / steps;
+        const bool up = sun_position(latitude_degrees, day_of_year, hour).elevation > 0;
+        if (up && !was_up && sunrise < 0) sunrise = hour;
+        if (!up && was_up) sunset = hour;
+        was_up = up;
+    }
+    if (sunrise < 0) return false;
+    if (sunset < sunrise) sunset = 24;
+    return true;
+}
+
 // Clear-sky direct normal irradiance in kW/m^2: sunlight arriving straight from the sun's disk,
 // on a surface facing it. Meinel's model (1976) attenuates the solar constant by the air mass,
 // with the air mass from Kasten and Young (1989) so it stays finite down at the horizon. It

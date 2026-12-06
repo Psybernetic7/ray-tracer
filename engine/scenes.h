@@ -3,6 +3,8 @@
 
 #include "rtheader.h"
 
+#include "city/buildings.h"
+#include "city/cities.h"
 #include "geometry/heightfield.h"
 #include "geometry/hittable_list.h"
 #include "geometry/sphere.h"
@@ -83,6 +85,8 @@ inline hittable_list showcase_scene(camera& cam) {
 // loads the grid before the terrain is built.
 struct dem_options {
     std::string place;               // --place NAME
+    std::string city;                // --city NAME: a bundled city block, with buildings
+    bool        buildings = false;   // --buildings: fetch OSM buildings for --center too
     bool        has_center = false;  // --center LAT,LON
     double      lat = 0, lon = 0;
     double      extent_km    = 20;   // --extent KM, with --center
@@ -91,6 +95,7 @@ struct dem_options {
     bool        download     = false;         // --download: fetch tiles even for a bundled place
     std::string cache_dir    = "tile-cache";  // --tile-cache DIR
     std::string save_path;                    // --save-dem PATH: write the region as Terrarium PNG
+    std::string osm_cache_dir = "osm-cache";  // --osm-cache DIR: Overpass responses, by region
 
     // Resolved by load_dem.
     std::string     label;
@@ -98,9 +103,11 @@ struct dem_options {
     double          snow_line_m = 0;
     terrain_palette palette = terrain_palette::alpine;
     shared_ptr<const dem_grid> grid;
+    shared_ptr<const std::vector<building_footprint>> footprints;  // Empty: no buildings
 
-    bool requested() const { return !place.empty() || has_center; }
+    bool requested() const { return !place.empty() || !city.empty() || has_center; }
     bool loaded() const    { return grid != nullptr; }
+    bool has_buildings() const { return loaded() && footprints && !footprints->empty(); }
 };
 
 // How the terrain scene is built and framed. The defaults are the README hero image.
@@ -123,8 +130,25 @@ struct terrain_model {
     heightfield field;
     interval heights;
     shared_ptr<terrain_material> material;
-    hittable_list triangles;  // The mesh, one entry per triangle
+    hittable_list triangles;  // The mesh, one entry per triangle, buildings included
     hittable_list skirt;      // Real terrain only: walls down from its border, for rendering
+
+    // Buildings standing on the terrain, if any. Their triangles are in `triangles` already,
+    // tagged with their index in city.buildings.
+    city_buildings city;
+    shared_ptr<building_material> roof_material;
+
+    double top() const {
+        double y = heights.max;
+        for (const building_info& b : city.buildings) y = std::fmax(y, b.roof_y);
+        return y;
+    }
+
+    // Paints an analysis result over the ground and the roofs alike.
+    void set_overlay(std::function<color(double u, double v, const color& base)> overlay) {
+        material->overlay = overlay;
+        if (roof_material) roof_material->overlay = overlay;
+    }
 };
 
 // Samples the noise, or the loaded elevation data, into a heightfield and meshes it.
@@ -136,6 +160,12 @@ inline terrain_model build_terrain(const terrain_options& opts) {
     heightfield field = dem.loaded()
         ? heightfield_from_dem(*dem.grid, opts.resolution, opts.size, 0.001, dem.exaggeration)
         : generate_heightfield(opts.resolution, opts.size, opts.peak_height, opts.terrain);
+    if (dem.has_buildings()) {
+        // City grids are around a metre apart, finer than any elevation model the tiles hold
+        // (about 3 m at best), so smooth the ground over about 4 m.
+        const double spacing_m = dem.region.extent_m / (opts.resolution - 1);
+        field.smooth(int(std::lround(4.0 / spacing_m)));
+    }
     const interval heights = field.height_range();
     auto material = make_shared<terrain_material>(heights);
 
@@ -146,9 +176,24 @@ inline terrain_model build_terrain(const terrain_options& opts) {
         if (dem.palette == terrain_palette::desert) {
             material->grass = color(0.42, 0.30, 0.19);  // Sandy scrub on the flats
             material->rock  = color(0.38, 0.17, 0.09);  // Red sandstone and shale walls
+        } else if (dem.palette == terrain_palette::urban) {
+            material->grass = color(0.20, 0.20, 0.19);  // Asphalt and paving
+            material->rock  = color(0.27, 0.25, 0.22);  // Embankments and retaining walls
         }
     }
     hittable_list triangles = field.to_triangles(material);
+
+    // Buildings go into the same list as the terrain, so everything that meshes the terrain
+    // (renders, analysis, picking) sees them with no changes of its own.
+    city_buildings city;
+    shared_ptr<building_material> roof_material;
+    if (dem.has_buildings()) {
+        auto walls = make_shared<lambertian>(color(0.50, 0.46, 0.40));  // Pale stone and render
+        roof_material = make_shared<building_material>(color(0.25, 0.20, 0.18));  // Weathered roofing
+        city = extrude_buildings(*dem.footprints, dem.region, field, 0.001, walls, roof_material);
+        for (const auto& t : city.triangles.objects)
+            triangles.add(t);
+    }
 
     // Walls to a base a little below the lowest ground, in the brown of exposed soil. Only for
     // rendering: the analysis grid looks at the surface alone.
@@ -157,7 +202,8 @@ inline terrain_model build_terrain(const terrain_options& opts) {
         const double base = heights.min - std::fmax(0.03 * opts.size, 0.1 * heights.size());
         skirt = field.skirt(base, make_shared<lambertian>(color(0.20, 0.15, 0.11)));
     }
-    return terrain_model{std::move(field), heights, material, std::move(triangles), std::move(skirt)};
+    return terrain_model{std::move(field), heights, material, std::move(triangles), std::move(skirt),
+                         std::move(city), roof_material};
 }
 
 // Which way the camera looks at the terrain.
@@ -186,7 +232,23 @@ inline void frame_terrain(camera& cam, const terrain_options& opts, const interv
 
     // Camera heights are measured from the lowest ground: zero for the fractal terrain, but real
     // terrain can start kilometres above sea level.
-    if (opts.dem.loaded()) {
+    if (opts.dem.has_buildings()) {
+        // A city block: looking down at about 40 degrees from the south-east, close enough to
+        // read single roofs, high enough that buildings don't hide the streets behind them.
+        // Towers taller than about a third of the block would run out of the top of the frame,
+        // so the camera backs off in proportion to the tallest building.
+        double tallest_m = 0;
+        for (const building_footprint& f : *opts.dem.footprints)
+            tallest_m = std::fmax(tallest_m, f.height_m);
+        const double tallest = 0.001 * tallest_m;
+        const double back = std::fmax(1.0, 0.75 + tallest / opts.size);
+        const double ground = heights.min;
+        const bool hero = view == terrain_view::hero;
+        cam.vfov     = hero ? 32 : 36;
+        cam.lookfrom = point3(0.62*back*opts.size, ground + (hero ? 0.55 : 0.85)*back*opts.size,
+                              0.95*back*opts.size);
+        cam.lookat   = point3(0, ground + 0.02*opts.size + 0.2*tallest, 0.03*opts.size);
+    } else if (opts.dem.loaded()) {
         // Real terrain is far flatter for its width than the fractal range (the Matterhorn rises
         // 2.8 km in 16 km; the fractal peaks 3.2 in 10), so a camera down among the peaks sees
         // only foreground. Stand back from the south-east corner instead, above the highest

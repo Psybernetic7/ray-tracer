@@ -4,15 +4,25 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <thread>
+
+#include "city/osm.h"
 #include <vector>
 
 #ifndef RT_DATA_DIR
 #define RT_DATA_DIR "data"
+#endif
+
+#if defined(_MSC_VER)
+#define popen _popen
+#define pclose _pclose
 #endif
 
 namespace fs = std::filesystem;
@@ -148,6 +158,116 @@ bool load_bundled(dem_options& dem, const std::string& path, int resolution, std
     return true;
 }
 
+bool read_text(const std::string& path, std::string& text, std::string& error) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        error = "can't read " + path;
+        return false;
+    }
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    text = ss.str();
+    return true;
+}
+
+constexpr const char* overpass_url = "https://overpass-api.de/api/interpreter";
+constexpr double max_building_extent_m = 2000;  // Overpass etiquette, and triangles add up
+
+// Downloads the region's buildings from the Overpass API into the cache, once per region.
+// The public server sheds load with 429/502/504 when busy and asks clients to back off and
+// retry, so this does, for up to about two minutes.
+bool fetch_buildings(const dem_options& dem, std::string& path, std::string& error) {
+    if (dem.osm_cache_dir.find('"') != std::string::npos) {
+        error = "the OSM cache path can't contain quotes";
+        return false;
+    }
+    char name[128];
+    std::snprintf(name, sizeof name, "%.5f_%.5f_%.0fm.json", dem.region.lat, dem.region.lon,
+                  dem.region.extent_m);
+    path = dem.osm_cache_dir + "/" + name;
+    if (fs::exists(path)) {
+        std::fprintf(stderr, "OSM:     cached %s\n", path.c_str());
+        return true;
+    }
+
+    std::error_code ec;
+    fs::create_directories(dem.osm_cache_dir, ec);
+    const std::string query_path = path + ".query";
+    const std::string part = path + ".part";
+    {
+        std::ofstream q(query_path, std::ios::binary);
+        q << overpass_query(dem.region);
+    }
+
+    // A generic client name: the server refuses curl's default one.
+    const std::string command = "curl -sS --max-time 180 -A \"terrain-sun-studio/0.1\" "
+                                "--data-urlencode \"data@" + query_path + "\" -o \"" + part +
+                                "\" -w \"%{http_code}\" " + overpass_url;
+    std::fprintf(stderr, "OSM:     asking the Overpass API for buildings...\n");
+    int wait_s = 5;
+    for (int attempt = 0; attempt < 6; attempt++) {
+        std::string body, status_text;
+        FILE* pipe = popen(command.c_str(), "r");
+        if (pipe) {
+            char buf[32];
+            while (std::fgets(buf, sizeof buf, pipe)) status_text += buf;
+            pclose(pipe);
+        }
+        const int status = std::atoi(status_text.c_str());
+        std::string text;
+        if (status == 200 && read_text(part, text, error) && !text.empty() && text[0] == '{') {
+            fs::rename(part, path, ec);
+            fs::remove(query_path, ec);
+            if (ec) {
+                error = "could not save " + path + ": " + ec.message();
+                return false;
+            }
+            return true;
+        }
+        if (status != 429 && status != 502 && status != 503 && status != 504 && status != 0)
+            break;  // Not a busy server: retrying won't help
+        std::fprintf(stderr, "OSM:     server busy (HTTP %d); retrying in %d s\n", status, wait_s);
+        std::this_thread::sleep_for(std::chrono::seconds(wait_s));
+        wait_s *= 2;
+    }
+    fs::remove(part, ec);
+    fs::remove(query_path, ec);
+    error = std::string("the Overpass API didn't answer with buildings (") + overpass_url +
+            "); try again later, or use a bundled --city";
+    return false;
+}
+
+bool load_buildings(dem_options& dem, const std::string& bundled, std::string& error) {
+    std::string path = bundled;
+    if (bundled.empty() || dem.download || !fs::exists(bundled)) {
+        if (dem.region.extent_m > max_building_extent_m) {
+            error = "buildings need a smaller region: --extent 2 or less";
+            return false;
+        }
+        if (!fetch_buildings(dem, path, error))
+            return false;
+    }
+
+    std::string text;
+    if (!read_text(path, text, error))
+        return false;
+    osm_buildings osm;
+    if (!parse_overpass_buildings(text, osm)) {
+        error = path + ": " + osm.error;
+        return false;
+    }
+    int tagged = 0, levels = 0, guessed = 0;
+    for (const auto& f : osm.footprints) {
+        if (f.height_from == height_source::tagged) tagged++;
+        else if (f.height_from == height_source::levels) levels++;
+        else guessed++;
+    }
+    std::fprintf(stderr, "OSM:     %zu buildings from %s (heights: %d tagged, %d from levels, "
+                         "%d guessed)\n", osm.footprints.size(), path.c_str(), tagged, levels, guessed);
+    dem.footprints = make_shared<const std::vector<building_footprint>>(std::move(osm.footprints));
+    return true;
+}
+
 }  // namespace
 
 
@@ -170,12 +290,27 @@ bool load_dem(terrain_options& opts, int thread_count, std::string& error) {
         dem.snow_line_m = p->snow_line_m;
         dem.palette     = p->palette;
         bundled = std::string(RT_DATA_DIR) + "/places/" + p->name + ".png";
+    } else if (!dem.city.empty()) {
+        const city* c = find_city(dem.city.c_str());
+        if (!c) {
+            error = "unknown city: " + dem.city + " (known:";
+            for (const city& k : known_cities) error += std::string(" ") + k.name;
+            error += ")";
+            return false;
+        }
+        dem.label       = c->label;
+        dem.region      = geo_region{c->lat, c->lon, c->extent_km * 1000};
+        dem.snow_line_m = 0;
+        dem.palette     = terrain_palette::urban;
+        dem.buildings   = true;
+        bundled = std::string(RT_DATA_DIR) + "/cities/" + c->name + ".png";
     } else {
         char label[96];
         std::snprintf(label, sizeof label, "%.4f, %.4f", dem.lat, dem.lon);
         dem.label  = label;
         dem.region = geo_region{dem.lat, dem.lon, dem.extent_km * 1000};
         dem.snow_line_m = 0;  // No way to know; the terrain gets no snow
+        if (dem.buildings) dem.palette = terrain_palette::urban;
     }
 
     // Kilometre world units; the plain is left out because real terrain doesn't fade to a flat
@@ -191,6 +326,13 @@ bool load_dem(terrain_options& opts, int thread_count, std::string& error) {
     const auto [lo, hi] = dem.grid->range();
     std::fprintf(stderr, "DEM:     %s, %.1f km square, elevation %.0f to %.0f m\n",
                  dem.label.c_str(), opts.size, lo, hi);
+
+    if (dem.buildings) {
+        const std::string bundled_osm = dem.city.empty() ? std::string()
+            : std::string(RT_DATA_DIR) + "/cities/" + dem.city + ".json";
+        if (!load_buildings(dem, bundled_osm, error))
+            return false;
+    }
 
     if (!dem.save_path.empty()) {
         // Rounded to 0.25 m, far below the source data's metre-scale accuracy. Resampling makes

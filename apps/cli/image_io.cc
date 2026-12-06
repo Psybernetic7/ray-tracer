@@ -7,6 +7,9 @@
 #define STBI_ONLY_PNG
 #include "stb_image.h"
 
+// gif.h defines its functions without `inline`, so it belongs in exactly this one file.
+#include "gif.h"
+
 #include <fstream>
 
 
@@ -59,4 +62,47 @@ bool read_rgb_image(const std::string& path, int& width, int& height, std::vecto
     rgb.assign(data, data + size_t(width) * size_t(height) * 3);
     stbi_image_free(data);
     return true;
+}
+
+
+struct animated_gif::state {
+    GifWriter writer{};
+    bool open = false;
+};
+
+animated_gif::animated_gif() : s(std::make_unique<state>()) {}
+
+animated_gif::~animated_gif() { close(); }
+
+bool animated_gif::open(const std::string& path, int w, int h, int delay_cs, std::string& error) {
+    close();
+    width = w;
+    height = h;
+    delay = delay_cs;
+    if (!GifBegin(&s->writer, path.c_str(), uint32_t(w), uint32_t(h), uint32_t(delay_cs))) {
+        error = "could not write " + path;
+        return false;
+    }
+    s->open = true;
+    return true;
+}
+
+bool animated_gif::add(const framebuffer& fb) {
+    if (!s->open || fb.width() != width || fb.height() != height)
+        return false;
+    const std::vector<rgb8> rgb = fb.to_rgb8();
+    std::vector<uint8_t> rgba(rgb.size() * 4);
+    for (size_t k = 0; k < rgb.size(); k++) {
+        rgba[4*k]     = rgb[k].r;
+        rgba[4*k + 1] = rgb[k].g;
+        rgba[4*k + 2] = rgb[k].b;
+        rgba[4*k + 3] = 255;
+    }
+    return GifWriteFrame(&s->writer, rgba.data(), uint32_t(width), uint32_t(height), uint32_t(delay));
+}
+
+bool animated_gif::close() {
+    if (!s || !s->open) return true;
+    s->open = false;
+    return GifEnd(&s->writer);
 }

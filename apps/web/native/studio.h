@@ -9,6 +9,8 @@
 #include "analysis/scalar_map.h"
 #include "analysis/sun_hours.h"
 #include "analysis/viewshed.h"
+#include "city/cities.h"
+#include "city/osm.h"
 #include "geometry/bvh.h"
 #include "geometry/sphere.h"
 #include "lighting/solar.h"
@@ -53,11 +55,19 @@ struct pick_result {
     bool   geo = false;         // Real terrain: lat and lon are set
     double lat = 0, lon = 0;
     double value = std::nan("");  // The current analysis there, NaN in render mode
+
+    // A building, if one was hit (a roof or a wall).
+    int     building = -1;          // Index into the city's buildings; -1 for none
+    int64_t osm_id = 0;             // The OSM way or relation, for a link back to the map
+    double  building_height_m = 0;
+    height_source height_from = height_source::guessed;
 };
 
 // Timings and sizes, for the app's stats panel.
 struct studio_stats {
     size_t   triangles        = 0;
+    size_t   buildings        = 0;  // Standing in the scene
+    size_t   buildings_tagged = 0;  // ... with a measured height (the rest: levels or a guess)
     double   terrain_seconds  = 0;  // Noise or DEM resampling, plus meshing
     double   bvh_seconds      = 0;
     double   grid_seconds     = 0;  // Dropping the analysis points onto the surface
@@ -103,10 +113,28 @@ class studio {
         build(opts);
     }
 
+    // One of the bundled cities: its decoded Terrarium grid and its Overpass response.
+    bool load_city(const city& c, shared_ptr<const dem_grid> grid, const std::string& osm_json,
+                   int resolution, std::string& error) {
+        osm_buildings osm;
+        if (!parse_overpass_buildings(osm_json, osm)) {
+            error = "could not read the buildings: " + osm.error;
+            return false;
+        }
+        terrain_options opts = dem_terrain(c.label, geo_region{c.lat, c.lon, c.extent_km * 1000},
+                                           std::move(grid), resolution);
+        opts.dem.palette = terrain_palette::urban;
+        opts.dem.footprints = make_shared<const std::vector<building_footprint>>(std::move(osm.footprints));
+        build(opts);
+        return true;
+    }
+
     // Any square of the Earth from downloaded tiles, in three steps: ask which tiles cover
     // it, add each one as it arrives, then stitch and resample. Snow starts at a rough
-    // climatic snow line for the latitude (see typical_snow_line_m).
+    // climatic snow line for the latitude (see typical_snow_line_m). Buildings, if any, are
+    // handed over with set_region_buildings before the last step.
     std::vector<tile_id> begin_region(double lat, double lon, double extent_km, int resolution) {
+        pending_footprints.reset();
         pending_region = geo_region{lat, lon, extent_km * 1000};
         pending_resolution = clamp_resolution(resolution);
         const double spacing = pending_region.extent_m / (pending_resolution - 1);
@@ -116,6 +144,17 @@ class studio {
 
     void add_tile(int x, int y, dem_grid tile) {
         if (mosaic) mosaic->add(x, y, std::move(tile));
+    }
+
+    // The region's buildings, from an Overpass response (see overpass_query).
+    bool set_region_buildings(const std::string& osm_json, std::string& error) {
+        osm_buildings osm;
+        if (!parse_overpass_buildings(osm_json, osm)) {
+            error = "could not read the buildings: " + osm.error;
+            return false;
+        }
+        pending_footprints = make_shared<const std::vector<building_footprint>>(std::move(osm.footprints));
+        return true;
     }
 
     bool finish_region(const std::string& label, std::string& error) {
@@ -132,12 +171,18 @@ class studio {
         }
         terrain_options o = dem_terrain(label, pending_region, grid, pending_resolution);
         o.dem.snow_line_m = typical_snow_line_m(pending_region.lat);
+        if (pending_footprints) {
+            o.dem.snow_line_m = 0;  // A city block has no glaciers
+            o.dem.palette = terrain_palette::urban;
+            o.dem.footprints = std::move(pending_footprints);
+        }
         build(o);
         return true;
     }
 
     bool has_terrain() const { return mesh != nullptr; }
     bool is_real() const { return opts.dem.loaded(); }
+    bool has_buildings() const { return model && !model->city.buildings.empty(); }
     const std::string& label() const { return opts.dem.label; }
     double size_km() const { return opts.size; }
 
@@ -351,11 +396,20 @@ class studio {
         if (!scene->hit(r, interval(0.001, infinity), rec)) return out;
 
         out.hit = true;
-        out.on_terrain = rec.mat == model->material.get();
+        // Roofs count as surface too: the analysis covers them, and an observer can stand on one.
+        const bool on_roof = model->roof_material && rec.mat == model->roof_material.get();
+        out.on_terrain = rec.mat == model->material.get() || on_roof;
         out.x = rec.p.x();
         out.y = rec.p.y();
         out.z = rec.p.z();
         out.elevation_m = to_metres(rec.p.y());
+        if (rec.object_id >= 0 && size_t(rec.object_id) < model->city.buildings.size()) {
+            const building_info& b = model->city.buildings[size_t(rec.object_id)];
+            out.building = rec.object_id;
+            out.osm_id = b.parent_osm_id ? b.parent_osm_id : b.osm_id;
+            out.building_height_m = b.height_m;
+            out.height_from = b.height_from;
+        }
         if (!out.on_terrain) return out;
 
         out.u = rec.u;
@@ -387,8 +441,9 @@ class studio {
     std::optional<horizon_map> horizons;
     int grid_cells = 160;
 
-    // Tiles arriving for a region.
+    // Tiles and buildings arriving for a region.
     std::optional<tile_mosaic> mosaic;
+    shared_ptr<const std::vector<building_footprint>> pending_footprints;
     geo_region pending_region;
     int pending_resolution = 256;
 
@@ -475,6 +530,9 @@ class studio {
         stats = studio_stats{};
         stats.terrain_seconds = seconds_since(start);
         stats.triangles = model->triangles.objects.size();
+        stats.buildings = model->city.buildings.size();
+        for (const building_info& b : model->city.buildings)
+            if (b.height_from == height_source::tagged) stats.buildings_tagged++;
         heights = model->heights;
 
         start = clock::now();
@@ -544,11 +602,11 @@ class studio {
         // The overlay reads `result` from every render thread. It is only ever replaced between
         // passes, never during one.
         if (current_mode == studio_mode::render || !result) {
-            model->material->overlay = nullptr;
+            model->set_overlay(nullptr);
         } else {
-            model->material->overlay = [this](double u, double v, const color& base) {
+            model->set_overlay([this](double u, double v, const color& base) {
                 return overlay_albedo(colors, result->sample(u, v), base);
-            };
+            });
         }
         scene_dirty = false;
         camera_dirty = true;
@@ -591,7 +649,8 @@ class studio {
         set_lighting();
 
         const double size = opts.size;
-        const point3 target(0, heights.min + 0.3 * heights.size(), 0);
+        const double top = model ? model->top() : heights.max;
+        const point3 target(0, heights.min + 0.3 * (top - heights.min), 0);
         const double el = degrees_to_radians(orbit_elevation);
         const double az = degrees_to_radians(orbit_azimuth);
 
