@@ -9,6 +9,7 @@
 #include "geometry/hittable_list.h"
 #include "geometry/sphere.h"
 #include "geometry/triangle.h"
+#include "lighting/climate.h"
 #include "render/camera.h"
 #include "render/material.h"
 #include "terrain/dem.h"
@@ -104,11 +105,24 @@ struct dem_options {
     terrain_palette palette = terrain_palette::alpine;
     shared_ptr<const dem_grid> grid;
     shared_ptr<const std::vector<building_footprint>> footprints;  // Empty: no buildings
+    sky_climate     climate;  // Measured sunshine, for solar estimates; unknown: clear sky
 
     bool requested() const { return !place.empty() || !city.empty() || has_center; }
     bool loaded() const    { return grid != nullptr; }
     bool has_buildings() const { return loaded() && footprints && !footprints->empty(); }
 };
+
+// A bundled city's measured climate.
+inline sky_climate city_climate(const city& c) {
+    sky_climate climate;
+    climate.known = true;
+    for (int m = 0; m < 12; m++) {
+        climate.ghi[m] = c.ghi[m];
+        climate.dhi[m] = c.dhi[m];
+    }
+    climate.source = c.climate_source;
+    return climate;
+}
 
 // How the terrain scene is built and framed. The defaults are the README hero image.
 struct terrain_options {
@@ -145,7 +159,7 @@ struct terrain_model {
     }
 
     // Paints an analysis result over the ground and the roofs alike.
-    void set_overlay(std::function<color(double u, double v, const color& base)> overlay) {
+    void set_overlay(overlay_function overlay) {
         material->overlay = overlay;
         if (roof_material) roof_material->overlay = overlay;
     }

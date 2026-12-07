@@ -5,7 +5,9 @@
 #include "analysis/analysis_grid.h"
 #include "analysis/horizon_map.h"
 #include "analysis/overlay.h"
+#include "analysis/roof_report.h"
 #include "analysis/scalar_map.h"
+#include "analysis/solar_yield.h"
 #include "analysis/sun_hours.h"
 #include "analysis/viewshed.h"
 #include "geometry/bvh.h"
@@ -24,15 +26,26 @@
 #include <cstdio>
 #include <fstream>
 #include <iostream>
+#include <iterator>
+#include <optional>
 #include <string>
 
 
 namespace {
 
 struct analyze_options {
-    std::string mode     = "sun-hours";  // sun-hours | viewshed
+    std::string mode     = "sun-hours";  // sun-hours | solar | viewshed
     std::string method   = "horizon";    // horizon | brute | compare
     std::string quantity = "hours";      // hours | irradiance
+    std::string show     = "global";     // solar: which map to draw
+    int         directions = 0;  // 0: 64 for terrain, 128 with buildings (horizon_map.h)
+
+    // Solar mode: the surface, and the per-roof estimate.
+    surface_orientation surface;
+    bool           azimuth_given = false;
+    roof_settings  roofs;
+    std::string    report;  // Default: <name>-roofs.csv, when there are buildings
+    std::string    climate; // clear | pvgis | GHI,DHI; default: a bundled city's own, else clear
 
     sun_schedule schedule;
     bool   latitude_given = false;  // Otherwise real terrain uses its own latitude
@@ -56,7 +69,7 @@ struct analyze_options {
 void print_usage() {
     std::cerr <<
         "Usage: rt-cli analyze [options]\n"
-        "  --mode NAME        sun-hours | viewshed (default sun-hours)\n"
+        "  --mode NAME        sun-hours | solar | viewshed (default sun-hours)\n"
         "  --out PATH         rendered overlay, .png or .ppm (default <mode>.png). Also writes\n"
         "                     <name>-map.png, a flat top-down map, and <name>.csv, the raw values\n"
         "  --grid N           analysis cells per side (default 256)\n"
@@ -75,6 +88,22 @@ void print_usage() {
         "                     year on the sloped ground (default hours)\n"
         "  --method NAME      horizon | brute | compare (default horizon). compare runs both,\n"
         "                     reports their agreement and speed, and keeps the horizon result\n"
+        "  --directions N     compass directions in the horizon map (default 64)\n"
+        "\n"
+        "Solar (yearly energy, clear sky: beam from the sun's disk plus diffuse sky light):\n"
+        "  --show NAME        global | beam | diffuse | access | shading-loss | sky-view: the\n"
+        "                     map drawn (default global). The CSV has every one of them\n"
+        "  --panel-tilt D     measure on panels tilted D degrees instead of on the surface itself\n"
+        "  --panel-azimuth D  compass direction the panels face (default: toward the equator)\n"
+        "  --climate WHAT     calibrate the clear sky to measured sunshine: pvgis (download the\n"
+        "                     place's monthly records), GHI,DHI (yearly kWh/m^2 on level ground,\n"
+        "                     total and diffuse), or clear (none). Default: a bundled city's own\n"
+        "                     PVGIS records, otherwise clear\n"
+        "  --report PATH      per-roof estimate, .csv (default <name>-roofs.csv, with buildings)\n"
+        "  --usable-access F  solar access a roof cell needs to count as usable (default 0.8)\n"
+        "  --coverage F       share of the usable roof the panels cover (default 0.7)\n"
+        "  --efficiency F     panel efficiency, kWp per m^2 (default 0.2)\n"
+        "  --pr F             performance ratio: system losses (default 0.8)\n"
         "\n"
         "Viewshed:\n"
         "  --observer U,V     observer position in 0..1 terrain coordinates, U west to east and\n"
@@ -136,6 +165,22 @@ bool parse_options(int argc, char* argv[], analyze_options& opts) {
         else if (arg == "--target")     ok = args.read_real(opts.target_height);
         else if (arg == "--observer")   ok = read_observer(args, opts);
         else if (arg == "--no-render")  opts.render = false;
+        else if (arg == "--show")       ok = args.value(opts.show);
+        else if (arg == "--directions") ok = args.read_int(opts.directions, 4);
+        else if (arg == "--report")     ok = args.value(opts.report);
+        else if (arg == "--climate")    ok = args.value(opts.climate);
+        else if (arg == "--panel-tilt") {
+            ok = args.read_real(opts.surface.tilt) && opts.surface.tilt >= 0 && opts.surface.tilt <= 90;
+            opts.surface.panels = true;
+        }
+        else if (arg == "--panel-azimuth") {
+            ok = args.read_real(opts.surface.azimuth);
+            opts.azimuth_given = true;
+        }
+        else if (arg == "--usable-access") ok = args.read_real(opts.roofs.usable_access) && opts.roofs.usable_access <= 1;
+        else if (arg == "--coverage")   ok = args.read_real(opts.roofs.coverage) && opts.roofs.coverage <= 1;
+        else if (arg == "--efficiency") ok = args.read_real(opts.roofs.efficiency) && opts.roofs.efficiency <= 1;
+        else if (arg == "--pr")         ok = args.read_real(opts.roofs.performance_ratio) && opts.roofs.performance_ratio <= 1;
         else if (arg == "--seed") {
             long long n = 0;
             ok = args.value(n);
@@ -156,7 +201,7 @@ bool parse_options(int argc, char* argv[], analyze_options& opts) {
         }
     }
 
-    if (opts.mode != "sun-hours" && opts.mode != "viewshed") {
+    if (opts.mode != "sun-hours" && opts.mode != "solar" && opts.mode != "viewshed") {
         std::cerr << "Unknown mode: " << opts.mode << "\n";
         return false;
     }
@@ -166,6 +211,20 @@ bool parse_options(int argc, char* argv[], analyze_options& opts) {
     }
     if (opts.quantity != "hours" && opts.quantity != "irradiance") {
         std::cerr << "Unknown quantity: " << opts.quantity << "\n";
+        return false;
+    }
+    static const char* shows[] = {"global", "beam", "diffuse", "access", "shading-loss", "sky-view"};
+    if (std::find(std::begin(shows), std::end(shows), opts.show) == std::end(shows)) {
+        std::cerr << "Unknown map for --show: " << opts.show << "\n";
+        return false;
+    }
+    if (opts.mode == "solar" && opts.method != "horizon") {
+        std::cerr << "Solar mode always uses the horizon map; --method is for sun-hours\n";
+        return false;
+    }
+    if (!opts.report.empty() && (opts.report.size() < 4 ||
+                                 opts.report.compare(opts.report.size() - 4, 4, ".csv") != 0)) {
+        std::cerr << "The roof report is a .csv file: " << opts.report << "\n";
         return false;
     }
 
@@ -263,6 +322,62 @@ bool write_csv(const analysis_grid& grid, const scalar_map& map, const std::stri
     return bool(out);
 }
 
+// Solar mode's cell table: every quantity, and the building the cell is on.
+bool write_solar_csv(const analysis_grid& grid, const solar_maps& maps, const city_buildings& city,
+                     const dem_options& dem, const std::string& path) {
+    std::ofstream out(path);
+    if (!out) return false;
+    const bool geo = dem.loaded();
+    out << (geo ? "lat,lon,x_km,z_km,elevation_m," : "x,z,elevation,")
+        << "global_kwh_m2,beam_kwh_m2,diffuse_kwh_m2,unshaded_kwh_m2,solar_access,sky_view,building_osm_id\n";
+    char line[256];
+    for (int y = 0; y < grid.height(); y++) {
+        for (int x = 0; x < grid.width(); x++) {
+            if (!grid.valid(x, y)) continue;
+            const point3& p = grid.ground(x, y);
+            int n;
+            if (geo) {
+                double lat, lon;
+                dem.region.offset(1000 * p.x(), -1000 * p.z(), lat, lon);  // North is -z
+                n = std::snprintf(line, sizeof line, "%.6f,%.6f,%.4f,%.4f,%.1f,", lat, lon, p.x(), p.z(),
+                                  1000 * p.y() / dem.exaggeration);
+            } else {
+                n = std::snprintf(line, sizeof line, "%.5f,%.5f,%.5f,", p.x(), p.z(), p.y());
+            }
+            const int object = grid.object(x, y);
+            long long osm = 0;
+            if (object >= 0 && size_t(object) < city.buildings.size()) {
+                const building_info& b = city.buildings[size_t(object)];
+                osm = (long long)(b.parent_osm_id ? b.parent_osm_id : b.osm_id);
+            }
+            std::snprintf(line + n, sizeof line - size_t(n), "%.1f,%.1f,%.1f,%.1f,%.4f,%.4f,%lld\n",
+                          maps.global.at(x, y), maps.beam.at(x, y), maps.diffuse.at(x, y),
+                          maps.unshaded.at(x, y), maps.access.at(x, y), maps.sky_view.at(x, y), osm);
+            out << line;
+        }
+    }
+    return bool(out);
+}
+
+bool write_roof_csv(const std::vector<roof_summary>& rows, const std::string& path) {
+    std::ofstream out(path);
+    if (!out) return false;
+    out << "rank,osm_type,osm_id,lat,lon,height_m,height_source,roof_shape,heritage,parts,clipped,roof_m2,"
+           "usable_m2,solar_access,roof_kwh_m2_year,usable_kwh_m2_year,peak_kw,annual_kwh,notes\n";
+    char line[400];
+    int rank = 0;
+    for (const roof_summary& r : rows) {
+        std::snprintf(line, sizeof line,
+                      "%d,%s,%lld,%.6f,%.6f,%.1f,%s,%s,%d,%d,%d,%.0f,%.0f,%.3f,%.0f,%.0f,%.1f,%.0f,\"%s\"\n",
+                      ++rank, r.osm_relation ? "relation" : "way", (long long)r.osm_id, r.lat, r.lon, r.height_m,
+                      height_source_name(r.height_from), roof_kind_name(r.roof), r.heritage ? 1 : 0,
+                      r.parts, r.clipped ? 1 : 0, r.roof_m2, r.usable_m2, r.solar_access,
+                      r.roof_kwh_m2, r.usable_kwh_m2, r.peak_kw, r.annual_kwh, roof_notes(r).c_str());
+        out << line;
+    }
+    return bool(out);
+}
+
 }  // namespace
 
 
@@ -285,6 +400,41 @@ int run_analyze(int argc, char* argv[]) {
     const dem_options& dem = opts.terrain.dem;
     if (dem.loaded() && !opts.latitude_given)
         opts.schedule.latitude = dem.region.lat;
+    if (opts.directions == 0)
+        opts.directions = dem.has_buildings() ? horizon_map::city_directions : horizon_map::default_directions;
+    // The climate the clear sky is calibrated to.
+    sky_climate climate = dem.climate;
+    if (opts.climate == "clear") {
+        climate = sky_climate{};
+    } else if (opts.climate == "pvgis") {
+        if (!dem.loaded()) {
+            std::cerr << "--climate pvgis needs a real place (--city, --place or --center)\n";
+            return 1;
+        }
+        if (!fetch_pvgis_climate(dem, climate, error)) {
+            std::cerr << error << "\n";
+            return 1;
+        }
+    } else if (!opts.climate.empty()) {
+        const auto comma = opts.climate.find(',');
+        double ghi = 0, dhi = 0;
+        try {
+            if (comma == std::string::npos) throw 0;
+            ghi = std::stod(opts.climate.substr(0, comma));
+            dhi = std::stod(opts.climate.substr(comma + 1));
+        } catch (...) {
+            ghi = 0;
+        }
+        if (ghi <= 0 || dhi <= 0 || dhi > ghi) {
+            std::cerr << "--climate takes clear, pvgis, or GHI,DHI (yearly kWh/m^2, diffuse <= total)\n";
+            return 1;
+        }
+        climate = sky_climate::yearly(ghi, dhi, "given on the command line");
+    }
+
+    // Panels face the equator unless told otherwise.
+    if (!opts.azimuth_given)
+        opts.surface.azimuth = opts.schedule.latitude >= 0 ? 180 : 0;
 
     // Terrain, mesh and BVH. The same BVH serves the analysis and, later, the render.
     auto start = std::chrono::steady_clock::now();
@@ -303,6 +453,7 @@ int run_analyze(int argc, char* argv[]) {
                  grid.width(), grid.height(), seconds_since(start));
 
     scalar_map result(grid.width(), grid.height());
+    std::optional<solar_maps> solar;
     std::string column;
     int marker_x = -1, marker_y = -1;
     point3 observer;
@@ -326,7 +477,7 @@ int run_analyze(int argc, char* argv[]) {
 
         if (opts.method != "brute") {
             start = std::chrono::steady_clock::now();
-            horizon_map horizons(grid, *mesh, horizon_map::default_directions, opts.threads);
+            horizon_map horizons(grid, *mesh, opts.directions, opts.threads);
             const double build_seconds = seconds_since(start);
 
             start = std::chrono::steady_clock::now();
@@ -370,6 +521,46 @@ int run_analyze(int argc, char* argv[]) {
         std::fprintf(stderr, "Result:       %s from %.0f to %.0f, mean %.0f %s\n",
                      irradiance ? "irradiance" : "sun-hours", range.min, range.max, result.mean(),
                      irradiance ? "kWh/m^2 per year" : "hours per year");
+    } else if (opts.mode == "solar") {
+        const auto samples = sun_samples(opts.schedule);
+        std::fprintf(stderr, "Sun:     latitude %.2f, every %d days at %g-minute steps: %zu daytime sun positions\n",
+                     opts.schedule.latitude, opts.schedule.day_step, opts.schedule.minutes, samples.size());
+        if (opts.surface.panels)
+            std::fprintf(stderr, "Surface: panels tilted %.0f degrees, facing %.0f degrees\n",
+                         opts.surface.tilt, opts.surface.azimuth);
+        else
+            std::fprintf(stderr, "Surface: the ground and roofs as they lie\n");
+
+        start = std::chrono::steady_clock::now();
+        horizon_map horizons(grid, *mesh, opts.directions, opts.threads);
+        const double build_seconds = seconds_since(start);
+        start = std::chrono::steady_clock::now();
+        solar = solar_from_horizons(grid, horizons, samples, opts.surface, climate, opts.threads);
+        std::fprintf(stderr, "Horizon map:  %s rays in %.2f s (%d directions), solar maps %.2f s\n",
+                     with_commas(horizons.rays()).c_str(), build_seconds, horizons.directions(),
+                     seconds_since(start));
+
+        if (opts.show == "global")        result = solar->global;
+        else if (opts.show == "beam")     result = solar->beam;
+        else if (opts.show == "diffuse")  result = solar->diffuse;
+        else if (opts.show == "access")   result = solar->access;
+        else if (opts.show == "sky-view") result = solar->sky_view;
+        else {
+            result = solar->access;
+            for (int y = 0; y < result.height(); y++)
+                for (int x = 0; x < result.width(); x++)
+                    result.at(x, y) = 1 - result.at(x, y);  // NaN stays NaN
+        }
+        if (climate.known)
+            std::fprintf(stderr, "Climate:      calibrated to %.0f kWh/m^2 a year on level ground, %.0f%% diffuse (%s)\n",
+                         climate.yearly_ghi(), 100 * climate.yearly_dhi() / climate.yearly_ghi(),
+                         climate.source.c_str());
+        else
+            std::fprintf(stderr, "Climate:      clear sky every day: an upper bound (add --climate pvgis)\n");
+        std::fprintf(stderr, "Result:       global %.0f kWh/m^2 per year on average (%.0f%% of it diffuse), "
+                             "solar access %.1f%%\n",
+                     solar->global.mean(), 100 * solar->diffuse.mean() / solar->global.mean(),
+                     100 * solar->access.mean());
     } else {
         // Viewshed: put the observer on the chosen cell, or on the highest point.
         if (opts.observer_u >= 0) {
@@ -397,8 +588,12 @@ int run_analyze(int argc, char* argv[]) {
     // Flat map and CSV.
     const std::string stem = stem_of(opts.output);
     const std::string map_path = stem + "-map.png", csv_path = stem + ".csv";
+    // Energies read as heat (inferno); fractions (access, loss, sky view) and hours on viridis.
+    const bool energy_map = opts.mode == "solar" ? (opts.show == "global" || opts.show == "beam" ||
+                                                    opts.show == "diffuse")
+                                                 : irradiance;
     const overlay_kind kind = opts.mode == "viewshed" ? overlay_kind::viewshed
-                            : irradiance               ? overlay_kind::irradiance
+                            : energy_map               ? overlay_kind::irradiance
                                                        : overlay_kind::sun_hours;
     const overlay_colors colors{kind, result.range()};
 
@@ -406,23 +601,57 @@ int run_analyze(int argc, char* argv[]) {
         std::cerr << error << "\n";
         return 1;
     }
-    if (!write_csv(grid, result, column, opts.terrain.dem, csv_path)) {
+    const bool csv_ok = solar ? write_solar_csv(grid, *solar, model.city, opts.terrain.dem, csv_path)
+                              : write_csv(grid, result, column, opts.terrain.dem, csv_path);
+    if (!csv_ok) {
         std::cerr << "failed to write " << csv_path << "\n";
         return 1;
     }
     std::fprintf(stderr, "Wrote %s and %s\n", map_path.c_str(), csv_path.c_str());
+
+    // Per-roof estimate.
+    if (solar && (!model.city.buildings.empty() || !opts.report.empty())) {
+        const std::string report_path = opts.report.empty() ? stem + "-roofs.csv" : opts.report;
+        const std::vector<roof_summary> rows = roof_report(grid, *solar, model.city, dem.region, opts.roofs);
+        if (!write_roof_csv(rows, report_path)) {
+            std::cerr << "failed to write " << report_path << "\n";
+            return 1;
+        }
+        double total_kw = 0, total_kwh = 0;
+        int analysed = 0;
+        for (const roof_summary& r : rows) {
+            total_kw += r.peak_kw;
+            total_kwh += r.annual_kwh;
+            if (r.cells > 0) analysed++;
+        }
+        std::fprintf(stderr, "Roofs:        %d of %zu buildings analysed; panels on their usable parts: "
+                             "%.0f kWp, %.0f MWh a year%s\n",
+                     analysed, rows.size(), total_kw, total_kwh / 1000,
+                     climate.known ? "" : " (clear sky: an upper bound)");
+        std::fprintf(stderr, "              best roofs:  osm id         usable m^2  access  kWh/m^2   kWp   MWh/yr\n");
+        for (size_t k = 0; k < rows.size() && k < 5; k++) {
+            const roof_summary& r = rows[k];
+            const std::string notes = roof_notes(r);
+            std::fprintf(stderr, "              %2zu.  %14lld  %10.0f  %5.0f%%  %7.0f  %5.1f  %6.1f%s%s\n",
+                         k + 1, (long long)r.osm_id, r.usable_m2, 100 * r.solar_access, r.usable_kwh_m2,
+                         r.peak_kw, r.annual_kwh / 1000, notes.empty() ? "" : "  ", notes.c_str());
+        }
+        std::fprintf(stderr, "Wrote %s\n", report_path.c_str());
+    }
     if (dem.loaded())
         std::fprintf(stderr, "%s\n", dem_attribution);
     if (dem.has_buildings())
         std::fprintf(stderr, "%s\n", osm_attribution);
+    if (opts.mode == "solar" && climate.known && climate.source.rfind("PVGIS", 0) == 0)
+        std::fprintf(stderr, "%s\n", pvgis_attribution);
 
     if (!opts.render)
         return 0;
 
     // 3D render with the result painted onto the terrain.
     const bool is_viewshed = opts.mode == "viewshed";
-    model.set_overlay([&result, &colors](double u, double v, const color& base) {
-        return overlay_albedo(colors, result.sample(u, v), base);
+    model.set_overlay([&result, &colors, &grid](double u, double v, int object, const color& base) {
+        return overlay_albedo(colors, grid.sample_on(result, u, v, object), base);
     });
 
     camera cam;

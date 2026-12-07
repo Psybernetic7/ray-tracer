@@ -88,4 +88,21 @@ inline double clear_sky_dni(double elevation_degrees) {
     return 1.353 * std::pow(0.7, std::pow(air_mass, 0.678));
 }
 
+// Clear-sky diffuse horizontal irradiance in kW/m^2: the light scattered out of the beam by the
+// atmosphere, arriving from the whole sky dome onto a level surface. Liu and Jordan (1960) found
+// that the sky's diffuse transmittance falls as its direct transmittance rises:
+//     tau_d = 0.271 - 0.294 * tau_b,  where tau_b = DNI / solar constant,
+// and the diffuse light on a level surface is the solar constant * sin(elevation) * tau_d.
+// About 0.08 kW/m^2 with a high sun: on the low side of measured clear skies, which keeps the
+// estimate conservative. Clouds, which raise diffuse light while they cut the beam, are not
+// modelled here.
+inline double clear_sky_dhi(double elevation_degrees) {
+    if (elevation_degrees <= 0)
+        return 0;
+    constexpr double solar_constant = 1.353;
+    const double tau_b = clear_sky_dni(elevation_degrees) / solar_constant;
+    const double tau_d = std::fmax(0.0, 0.271 - 0.294 * tau_b);
+    return solar_constant * std::sin(degrees_to_radians(elevation_degrees)) * tau_d;
+}
+
 #endif

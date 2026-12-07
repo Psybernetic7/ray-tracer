@@ -94,7 +94,8 @@ if(BUILD_TESTING)
         tests/test_analysis.cc
         tests/test_dem.cc
         tests/test_studio.cc
-        tests/test_city.cc)
+        tests/test_city.cc
+        tests/test_solar.cc)
     target_link_libraries(tests PRIVATE engine third_party)
     target_include_directories(tests PRIVATE apps/web/native)
     set_project_warnings(tests)
@@ -119,4 +120,9 @@ if(BUILD_TESTING)
     add_test(NAME city_animate
              COMMAND rt-cli --city sf-russian-hill --res 64 --width 32 --spp 1 --animate 355
                      --frames 3 --quiet --out ${CMAKE_BINARY_DIR}/smoke-city.gif)
+
+    # The solar estimate on a bundled city: calibrated climate, tilted panels, the roof report.
+    add_test(NAME city_solar
+             COMMAND rt-cli analyze --city manhattan --mode solar --panel-tilt 30 --res 64 --grid 32
+                     --day-step 30 --no-render --out ${CMAKE_BINARY_DIR}/smoke-solar.png)
 endif()

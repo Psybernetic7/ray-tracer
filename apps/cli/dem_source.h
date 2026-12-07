@@ -16,6 +16,10 @@
 // Does nothing and returns true when no real terrain was asked for.
 bool load_dem(terrain_options& opts, int thread_count, std::string& error);
 
+// The measured climate at the region's centre from the EU's PVGIS service (monthly global and
+// diffuse irradiation), downloaded with curl and kept in the OSM cache folder.
+bool fetch_pvgis_climate(const dem_options& dem, sky_climate& climate, std::string& error);
+
 // One line of credit for the elevation data, to print after using it.
 extern const char* dem_attribution;
 

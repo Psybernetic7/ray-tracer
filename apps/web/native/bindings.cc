@@ -39,6 +39,31 @@ bool decode_terrarium_png(const val& bytes, dem_grid& out, std::string& error) {
     return true;
 }
 
+val roof_to_js(const roof_summary& r, int rank) {
+    val o = val::object();
+    o.set("rank", rank);
+    o.set("osmId", double(r.osm_id));  // Exact: OSM ids are far below 2^53
+    o.set("osmType", std::string(r.osm_relation ? "relation" : "way"));
+    o.set("lat", r.lat);
+    o.set("lon", r.lon);
+    o.set("height", r.height_m);
+    o.set("heightSource", std::string(height_source_name(r.height_from)));
+    o.set("roofShape", std::string(roof_kind_name(r.roof)));
+    o.set("heritage", r.heritage);
+    o.set("clipped", r.clipped);
+    o.set("parts", r.parts);
+    o.set("cells", r.cells);
+    o.set("roofArea", r.roof_m2);
+    o.set("usableArea", r.usable_m2);
+    o.set("access", r.solar_access);
+    o.set("roofKwhM2", r.roof_kwh_m2);
+    o.set("usableKwhM2", r.usable_kwh_m2);
+    o.set("peakKw", r.peak_kw);
+    o.set("annualKwh", r.annual_kwh);
+    o.set("notes", roof_notes(r));
+    return o;
+}
+
 val solar_to_js(const solar_position& sun) {
     val o = val::object();
     o.set("elevation", sun.elevation);
@@ -129,7 +154,19 @@ class web_studio {
     val set_sun_time(double day, double hour) { return solar_to_js(s.set_sun_time(day, hour)); }
     val sun() const { return solar_to_js(s.sun_now()); }
 
-    void set_mode(int mode) { s.set_mode(studio_mode(std::clamp(mode, 0, 3))); }
+    void set_mode(int mode) { s.set_mode(studio_mode(std::clamp(mode, 0, 4))); }
+    void set_surface(bool panels, double tilt, double azimuth) { s.set_surface(panels, tilt, azimuth); }
+
+    // Every roof's estimate from the last solar analysis, best first.
+    val roofs() {
+        val list = val::array();
+        int k = 0;
+        for (const roof_summary& r : s.roofs()) {
+            list.set(k, roof_to_js(r, k + 1));
+            k++;
+        }
+        return list;
+    }
     void set_latitude(double degrees) { s.set_latitude(degrees); }
     void set_grid_size(int cells) { s.set_grid_size(cells); }
     bool set_observer(double u, double v) { return s.set_observer(u, v); }
@@ -167,6 +204,11 @@ class web_studio {
             o.set("osmId", double(p.osm_id));  // Exact: OSM ids are far below 2^53
             o.set("buildingHeight", p.building_height_m);
             o.set("heightSource", std::string(height_source_name(p.height_from)));
+            if (s.has_result() && (s.mode() == studio_mode::irradiance || s.mode() == studio_mode::access)) {
+                const std::vector<roof_summary>& all = s.roofs();
+                if (const roof_summary* r = s.roof_of(p.building))
+                    o.set("roof", roof_to_js(*r, int(r - all.data()) + 1));
+            }
         }
         return o;
     }
@@ -196,6 +238,18 @@ class web_studio {
         o.set("analysisRays", double(st.analysis_rays));
         o.set("sunPositions", double(st.sun_positions));
         o.set("passSeconds", st.pass_seconds);
+
+        const sky_climate& climate = s.climate();
+        o.set("climateKnown", climate.known);
+        if (climate.known) {
+            o.set("climateSource", climate.source);
+            o.set("climateGhi", climate.yearly_ghi());
+            o.set("climateDiffuseShare", climate.yearly_dhi() / climate.yearly_ghi());
+        }
+        const surface_orientation& surface = s.surface_settings();
+        o.set("panels", surface.panels);
+        o.set("panelTilt", surface.tilt);
+        o.set("panelAzimuth", surface.azimuth);
 
         o.set("hasResult", s.has_result());
         if (s.has_result()) {
@@ -288,6 +342,8 @@ EMSCRIPTEN_BINDINGS(studio_module) {
         .function("setSunTime", &web_studio::set_sun_time)
         .function("sun", &web_studio::sun)
         .function("setMode", &web_studio::set_mode)
+        .function("setSurface", &web_studio::set_surface)
+        .function("roofs", &web_studio::roofs)
         .function("setLatitude", &web_studio::set_latitude)
         .function("setGridSize", &web_studio::set_grid_size)
         .function("setObserver", &web_studio::set_observer)

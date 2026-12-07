@@ -20,6 +20,26 @@ These blocks were chosen for their height coverage. In most cities few OSM build
 
 Fetched on 6 December 2026.
 
+## Climate
+
+Each city's solar estimates are calibrated to its measured sunshine: mean monthly global and
+diffuse irradiation on level ground, from the EU's
+[PVGIS](https://re.jrc.ec.europa.eu/pvg_tools/) `MRcalc` tool. The values are written into
+`engine/city/cities.h`.
+
+| City | Database | Years | Global, kWh/m²/yr | Diffuse share |
+|---|---|---|---|---|
+| `vienna` | PVGIS-SARAH2 | 2015–2020 | 1,281 | 45% |
+| `manhattan` | PVGIS-NSRDB | 2010–2015 | 1,427 | 43% |
+| `sf-russian-hill` | PVGIS-NSRDB | 2010–2015 | 1,806 | 27% |
+
+A clear sky every day would give Vienna about 1,860 kWh/m², 45% too much. With the climate
+applied, an open flat roof gets the measured 1,281, and a 35° south-facing panel gets 1,436,
+against the 1,476 PVGIS itself computes for that plane (−2.7%). The gap comes from the isotropic
+sky model: PVGIS brightens the sky around the sun, which favours tilted panels.
+
+PVGIS © European Union, 2001–2026.
+
 ## Licence
 
 Building data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright),

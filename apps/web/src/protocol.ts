@@ -4,8 +4,9 @@
 // horizons, a render pass) never freezes the page. The two sides only talk through these
 // messages.
 
-export type Mode = 'render' | 'sun-hours' | 'irradiance' | 'viewshed';
-export const MODE_INDEX: Record<Mode, number> = { render: 0, 'sun-hours': 1, irradiance: 2, viewshed: 3 };
+export type Mode = 'render' | 'sun-hours' | 'irradiance' | 'access' | 'viewshed';
+export const MODE_INDEX: Record<Mode, number> = { render: 0, 'sun-hours': 1, irradiance: 2, viewshed: 3, access: 4 };
+export const SOLAR_MODES: Mode[] = ['irradiance', 'access'];
 
 export type TerrainRequest =
   | { kind: 'fractal'; seed: number; ridge: number; warp: number; height: number; resolution: number }
@@ -40,6 +41,7 @@ export type ToWorker =
   | { type: 'latitude'; latitude: number }
   | { type: 'grid'; cells: number }
   | { type: 'observerHeight'; metres: number }
+  | { type: 'surface'; panels: boolean; tilt: number; azimuth: number }
   | { type: 'pick'; purpose: 'hover' | 'click'; fx: number; fy: number };
 
 // What the engine reports about the terrain, the analysis and its timings.
@@ -65,12 +67,43 @@ export interface Info {
   analysisRays: number;
   sunPositions: number;
   passSeconds: number;
+  climateKnown: boolean; // Calibrated to measured sunshine; otherwise a clear sky every day
+  climateSource?: string;
+  climateGhi?: number;
+  climateDiffuseShare?: number;
+  panels: boolean;
+  panelTilt: number;
+  panelAzimuth: number;
   hasResult: boolean;
   min?: number;
   max?: number;
   mean?: number;
   observerU?: number;
   observerV?: number;
+}
+
+// One building's solar estimate (engine/analysis/roof_report.h).
+export interface RoofInfo {
+  rank: number;
+  osmId: number;
+  osmType: 'way' | 'relation';
+  lat: number;
+  lon: number;
+  height: number;
+  heightSource: 'tagged' | 'levels' | 'guessed';
+  roofShape: 'flat' | 'pitched' | 'unknown';
+  heritage: boolean;
+  clipped: boolean;
+  parts: number;
+  cells: number;
+  roofArea: number;
+  usableArea: number;
+  access: number;
+  roofKwhM2: number;
+  usableKwhM2: number;
+  peakKw: number;
+  annualKwh: number;
+  notes: string;
 }
 
 export interface Pick {
@@ -87,6 +120,7 @@ export interface Pick {
   osmId?: number;
   buildingHeight?: number;
   heightSource?: 'tagged' | 'levels' | 'guessed';
+  roof?: RoofInfo; // In the solar modes
 }
 
 // Worker -> page
@@ -95,6 +129,7 @@ export type FromWorker =
   | { type: 'status'; text: string; busy: boolean }
   | { type: 'error'; message: string }
   | { type: 'info'; info: Info; legend: number[][]; mode: Mode }
+  | { type: 'roofs'; roofs: RoofInfo[] }
   | { type: 'sun'; elevation: number; azimuth: number }
   | { type: 'frame'; width: number; height: number; samples: number; preview: boolean; pixels: ArrayBuffer }
   | { type: 'pick'; purpose: 'hover' | 'click'; pick: Pick; moved: boolean };

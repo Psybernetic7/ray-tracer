@@ -27,6 +27,8 @@ struct sun_sample {
     double azimuth;    // Compass degrees
     double hours;      // Hours of the year this sample represents
     double dni;        // Clear-sky direct normal irradiance at this elevation, kW/m^2
+    double dhi = 0;    // Clear-sky diffuse irradiance on a level surface, kW/m^2
+    int    day = 0;    // Day of the year, 1-365: which month's climate applies
 };
 
 // Every daytime sun position in the schedule. Each sample sits in the middle of its time step,
@@ -54,7 +56,8 @@ inline std::vector<sun_sample> sun_samples(const sun_schedule& schedule) {
 
             const double slice = std::fmin(step_hours, 24 - step * step_hours);
             samples.push_back({pos.direction, pos.elevation, pos.azimuth,
-                               slice * year_weight, clear_sky_dni(pos.elevation)});
+                               slice * year_weight, clear_sky_dni(pos.elevation),
+                               clear_sky_dhi(pos.elevation), day});
         }
     }
     return samples;

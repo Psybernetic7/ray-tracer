@@ -3,7 +3,8 @@
 // its replies into pixels and text.
 
 import './style.css';
-import type { FromWorker, Info, Mode, Pick, PlaceInfo, TerrainRequest, ToWorker } from './protocol';
+import type { FromWorker, Info, Mode, Pick, PlaceInfo, RoofInfo, TerrainRequest, ToWorker } from './protocol';
+import { SOLAR_MODES } from './protocol';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -31,6 +32,20 @@ const ui = {
   resolution: $<HTMLSelectElement>('resolution'),
   modes: $('modes'),
   modeNote: $('mode-note'),
+  solarControls: $('solar-controls'),
+  surface: $<HTMLSelectElement>('surface'),
+  panelFields: $('panel-fields'),
+  tilt: $<HTMLInputElement>('tilt'),
+  facing: $<HTMLSelectElement>('facing'),
+  climateNote: $('climate-note'),
+  roofsGroup: $('roofs-group'),
+  roofsSummary: $('roofs-summary'),
+  roofList: $('roof-list'),
+  roofsCsv: $<HTMLButtonElement>('roofs-csv'),
+  roofCard: $('roof-card'),
+  roofBody: $('roof-body'),
+  roofClose: $<HTMLButtonElement>('roof-close'),
+  pvgisAttribution: $('pvgis-attribution'),
   sunControls: $('sun-controls'),
   day: $<HTMLInputElement>('day'),
   hour: $<HTMLInputElement>('hour'),
@@ -91,7 +106,9 @@ const MODE_NOTES: Record<Mode, string> = {
   'sun-hours':
     'Hours of direct sun each spot gets in a year. Each cell’s skyline is measured once in 64 directions; after that every sun position is a table lookup, not a ray.',
   irradiance:
-    'Direct solar energy reaching the sloped ground in a year, under clear skies: the number solar-panel siting starts from.',
+    'Solar energy per square metre in a year: direct sun, light from the visible sky, and light reflected off the ground. Click a building for its roof estimate.',
+  access:
+    'The share of an open sky’s yearly light each spot still gets: 100% means nothing around it casts shade. Click a building for its roof estimate.',
   viewshed: 'Everything in line of sight of the red marker. Click anywhere on the terrain to move it.',
 };
 
@@ -106,6 +123,8 @@ const state = {
   orbit: { ...DEFAULT_ORBIT },
   info: null as Info | null,
   places: [] as PlaceInfo[],
+  roofs: [] as RoofInfo[],
+  cardRoof: '', // "way/123" of the roof whose card is open
   cities: [] as PlaceInfo[],
   regionLabel: '',
   playing: 0,
@@ -160,6 +179,9 @@ worker.onmessage = (event: MessageEvent<FromWorker>) => {
       break;
     case 'pick':
       onPick(msg.purpose, msg.pick, msg.moved);
+      break;
+    case 'roofs':
+      showRoofs(msg.roofs);
       break;
   }
 };
@@ -262,6 +284,7 @@ function setStatus(text: string, busy: boolean, error = false) {
 }
 
 const fmt = (value: number) => Math.round(value).toLocaleString('en-US');
+const pct = (fraction: number) => `${Math.round(fraction * 100)}%`;
 const ms = (seconds: number) => (seconds >= 1 ? `${seconds.toFixed(2)} s` : `${Math.round(seconds * 1000)} ms`);
 
 function latLon(lat: number, lon: number) {
@@ -291,6 +314,10 @@ function showInfo(info: Info, legend: number[][], mode: Mode) {
   }
   ui.attribution.hidden = !info.real;
   ui.osmAttribution.hidden = !info.hasBuildings;
+  ui.pvgisAttribution.hidden = !info.climateKnown;
+  ui.climateNote.textContent = info.climateKnown
+    ? `Calibrated to this place’s measured sunshine: ${fmt(info.climateGhi ?? 0)} kWh/m² a year on open level ground, ${pct(info.climateDiffuseShare ?? 0)} of it diffuse (${info.climateSource}).`
+    : 'Assumes a clear sky every day, so totals are an upper bound: real, cloudy years give about 25–45% less. The bundled cities use measured climate.';
   updateModeControls();
 
   // The legend, drawn from the engine's own colormap.
@@ -305,12 +332,21 @@ function showInfo(info: Info, legend: number[][], mode: Mode) {
       ui.legendMin.textContent = 'Hidden';
       ui.legendMax.textContent = 'Visible';
       ui.legendNote.textContent = `${((info.mean ?? 0) * 100).toFixed(1)}% of the area is in view`;
-    } else {
-      const unit = mode === 'sun-hours' ? 'hours' : 'kWh/m²';
-      ui.legendTitle.textContent = mode === 'sun-hours' ? 'Direct sun, hours per year' : 'Direct solar energy, kWh/m² per year';
+    } else if (mode === 'access') {
+      ui.legendTitle.textContent = 'Solar access: share of open-sky light kept';
+      ui.legendMin.textContent = pct(info.min ?? 0);
+      ui.legendMax.textContent = pct(info.max ?? 1);
+      ui.legendNote.textContent = `Shade takes ${pct(1 - (info.mean ?? 1))} of the light on average`;
+    } else if (mode === 'irradiance') {
+      ui.legendTitle.textContent = `Solar energy${info.panels ? ' on tilted panels' : ''}, kWh/m² per year`;
       ui.legendMin.textContent = fmt(info.min ?? 0);
       ui.legendMax.textContent = fmt(info.max ?? 0);
-      ui.legendNote.textContent = `Mean ${fmt(info.mean ?? 0)} ${unit} · latitude ${info.latitude.toFixed(1)}°`;
+      ui.legendNote.textContent = `Mean ${fmt(info.mean ?? 0)} kWh/m² · ${info.climateKnown ? 'measured climate' : 'clear sky: an upper bound'}`;
+    } else {
+      ui.legendTitle.textContent = 'Direct sun, hours per year';
+      ui.legendMin.textContent = fmt(info.min ?? 0);
+      ui.legendMax.textContent = fmt(info.max ?? 0);
+      ui.legendNote.textContent = `Mean ${fmt(info.mean ?? 0)} hours · latitude ${info.latitude.toFixed(1)}°`;
     }
   }
   updateStats();
@@ -374,8 +410,100 @@ function onPick(purpose: 'hover' | 'click', pick: Pick, moved: boolean) {
     }
   } else if (moved) {
     setStatus('Tracing sightlines…', true);
+  } else if (SOLAR_MODES.includes(state.mode)) {
+    if (pick.roof) showRoofCard(pick.roof);
+    else ui.roofCard.hidden = true;
   }
 }
+
+// --- Roof estimates -----------------------------------------------------------------------
+
+const HEIGHT_NOTES = { tagged: 'measured height', levels: 'height from its storeys', guessed: 'height guessed' };
+
+function osmLink(roof: RoofInfo) {
+  return `https://www.openstreetmap.org/${roof.osmType}/${roof.osmId}`;
+}
+
+function showRoofCard(roof: RoofInfo) {
+  const info = state.info;
+  const escape = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+  const rows: [string, string][] = [
+    ['Roof area', `${fmt(roof.roofArea)} m²`],
+    ['Usable (≥ 80% access)', `${fmt(roof.usableArea)} m²`],
+    ['Solar access', pct(roof.access)],
+    ['Energy on the usable part', `${fmt(roof.usableKwhM2)} kWh/m² a year`],
+    ['Panels that fit', `${roof.peakKw.toFixed(1)} kWp`],
+  ];
+  state.cardRoof = `${roof.osmType}/${roof.osmId}`;
+  ui.roofBody.innerHTML = `
+    <h3 id="roof-title">Roof #${roof.rank} of ${state.roofs.length}</h3>
+    <p class="sub">${fmt(roof.height)} m tall · ${HEIGHT_NOTES[roof.heightSource]} · <a href="${osmLink(roof)}" target="_blank" rel="noopener">OSM ${roof.osmType} ${roof.osmId}</a></p>
+    ${roof.cells > 0
+      ? `<p class="big">${fmt(roof.annualKwh / 1000)} MWh a year</p>`
+      : '<p class="big">Too small to analyse</p>'}
+    <dl>${rows.map(([t, d]) => `<dt>${t}</dt><dd>${d}</dd>`).join('')}</dl>
+    ${roof.notes ? `<p class="warn">⚠ ${escape(roof.notes)}</p>` : ''}
+    <p class="fine">Flat-roof model: panels cover 70% of the usable area at 20% efficiency, 80% system performance${info?.panels ? `, tilted ${info.panelTilt}°` : ''}. ${info?.climateKnown ? 'Measured climate.' : 'Clear sky: an upper bound.'}</p>`;
+  ui.roofCard.hidden = false;
+}
+
+ui.roofClose.addEventListener('click', () => (ui.roofCard.hidden = true));
+
+function showRoofs(roofs: RoofInfo[]) {
+  state.roofs = roofs;
+  ui.roofsGroup.hidden = roofs.length === 0;
+  // A new analysis (panels moved, a new place) changes every number: refresh the open card.
+  const open = ui.roofCard.hidden ? undefined : roofs.find((r) => `${r.osmType}/${r.osmId}` === state.cardRoof);
+  if (open) showRoofCard(open);
+  else ui.roofCard.hidden = true;
+  if (roofs.length === 0) return;
+  const kw = roofs.reduce((sum, r) => sum + r.peakKw, 0);
+  const kwh = roofs.reduce((sum, r) => sum + r.annualKwh, 0);
+  ui.roofsSummary.textContent = `${roofs.length} buildings: panels on every usable roof would make ${fmt(kwh / 1000)} MWh a year from ${fmt(kw)} kWp${state.info?.climateKnown ? '' : ' (clear sky)'}.`;
+  ui.roofList.replaceChildren(
+    ...roofs.slice(0, 8).map((roof) => {
+      const li = document.createElement('li');
+      const rank = document.createElement('span');
+      rank.className = 'rank';
+      rank.textContent = String(roof.rank);
+      const what = document.createElement('span');
+      what.className = 'what';
+      const link = document.createElement('a');
+      link.href = osmLink(roof);
+      link.target = '_blank';
+      link.rel = 'noopener';
+      link.textContent = `${fmt(roof.usableArea)} m² usable · ${pct(roof.access)} access`;
+      what.append(link);
+      if (roof.notes) {
+        const small = document.createElement('small');
+        small.textContent = roof.notes;
+        what.append(small);
+      }
+      const value = document.createElement('span');
+      value.className = 'kwh';
+      value.innerHTML = `<strong>${fmt(roof.annualKwh / 1000)}</strong> MWh`;
+      li.append(rank, what, value);
+      return li;
+    }),
+  );
+}
+
+ui.roofsCsv.addEventListener('click', () => {
+  const header = 'rank,osm_type,osm_id,lat,lon,height_m,height_source,roof_shape,heritage,clipped,roof_m2,usable_m2,solar_access,roof_kwh_m2_year,usable_kwh_m2_year,peak_kw,annual_kwh,notes';
+  const lines = state.roofs.map((r) =>
+    [r.rank, r.osmType, r.osmId, r.lat.toFixed(6), r.lon.toFixed(6), r.height.toFixed(1), r.heightSource, r.roofShape,
+     r.heritage ? 1 : 0, r.clipped ? 1 : 0, Math.round(r.roofArea), Math.round(r.usableArea), r.access.toFixed(3),
+     Math.round(r.roofKwhM2), Math.round(r.usableKwhM2), r.peakKw.toFixed(1), Math.round(r.annualKwh),
+     `"${r.notes.replace(/"/g, '""')}"`].join(','),
+  );
+  const blob = new Blob([[header, ...lines].join('\n') + '\n'], { type: 'text/csv' });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  const place = (state.info?.label ?? 'roofs').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  link.download = `${place}-roofs.csv`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+});
 
 const HEIGHT_SOURCES = { tagged: 'measured', levels: 'from its storeys', guessed: 'estimated' };
 
@@ -388,6 +516,7 @@ function showReadout(pick: Pick) {
   if (!Number.isNaN(pick.value) && state.mode !== 'render') {
     if (state.mode === 'sun-hours') parts.push(`<strong>${fmt(pick.value)}</strong> sun-hours a year`);
     else if (state.mode === 'irradiance') parts.push(`<strong>${fmt(pick.value)}</strong> kWh/m² a year`);
+    else if (state.mode === 'access') parts.push(`<strong>${pct(pick.value)}</strong> solar access`);
     else parts.push(pick.value >= 0.5 ? '<strong>Visible</strong> from the marker' : '<strong>Hidden</strong> from the marker');
   }
   if (pick.building >= 0 && pick.buildingHeight !== undefined) {
@@ -659,6 +788,8 @@ function updateModeControls() {
   ui.sunControls.hidden = mode !== 'render';
   ui.latitudeField.hidden = real || mode === 'viewshed';
   ui.viewshed.hidden = mode !== 'viewshed';
+  ui.solarControls.hidden = !SOLAR_MODES.includes(mode);
+  if (!SOLAR_MODES.includes(mode)) ui.roofCard.hidden = true;
   ui.gridField.hidden = mode === 'render';
   stage.classList.toggle('pick-mode', mode === 'viewshed');
 }
@@ -668,7 +799,7 @@ ui.modes.addEventListener('click', (e) => {
   if (button?.dataset.mode) setMode(button.dataset.mode as Mode);
 });
 ui.modes.addEventListener('keydown', (e) => {
-  const order: Mode[] = ['render', 'sun-hours', 'irradiance', 'viewshed'];
+  const order: Mode[] = ['render', 'sun-hours', 'irradiance', 'access', 'viewshed'];
   const k = order.indexOf(state.mode);
   let next = -1;
   if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (k + 1) % order.length;
@@ -742,6 +873,21 @@ ui.eye.addEventListener('input', showEye);
 ui.eye.addEventListener('change', () => send({ type: 'observerHeight', metres: eyeMetres() }));
 
 ui.grid.addEventListener('change', () => send({ type: 'grid', cells: Number(ui.grid.value) }));
+
+// Panels: tilted, facing the equator unless told otherwise.
+const tiltOut = $('tilt-out');
+function sendSurface() {
+  const panels = ui.surface.value === 'panels';
+  ui.panelFields.hidden = !panels;
+  tiltOut.textContent = `${ui.tilt.value}°`;
+  const facing = ui.facing.value;
+  const latitude = state.info?.latitude ?? 1;
+  const azimuth = facing === 'equator' ? (latitude >= 0 ? 180 : 0) : Number(facing);
+  send({ type: 'surface', panels, tilt: Number(ui.tilt.value), azimuth });
+}
+tiltOut.textContent = `${ui.tilt.value}°`;
+ui.tilt.addEventListener('input', () => (tiltOut.textContent = `${ui.tilt.value}°`));
+for (const input of [ui.surface, ui.tilt, ui.facing]) input.addEventListener('change', sendSurface);
 
 // --- View controls ------------------------------------------------------------------------
 

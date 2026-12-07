@@ -34,6 +34,11 @@
           <div class="legend-note" id="legend-note"></div>
         </div>
 
+        <div class="roof-card" id="roof-card" role="dialog" aria-labelledby="roof-title" hidden>
+          <button id="roof-close" type="button" class="roof-close" aria-label="Close">×</button>
+          <div id="roof-body"></div>
+        </div>
+
         <div class="hint" id="hint">Drag to orbit · scroll to zoom</div>
       </main>
 
@@ -106,8 +111,9 @@
           <h2 id="mode-h">Show</h2>
           <div class="segmented" role="radiogroup" aria-labelledby="mode-h" id="modes">
             <button type="button" role="radio" data-mode="render" aria-checked="true">Light</button>
-            <button type="button" role="radio" data-mode="sun-hours" aria-checked="false">Sun-hours</button>
-            <button type="button" role="radio" data-mode="irradiance" aria-checked="false">Solar energy</button>
+            <button type="button" role="radio" data-mode="sun-hours" aria-checked="false">Sun‑hours</button>
+            <button type="button" role="radio" data-mode="irradiance" aria-checked="false" title="Solar energy per square metre in a year">Energy</button>
+            <button type="button" role="radio" data-mode="access" aria-checked="false" title="Share of the open-sky light each spot keeps">Access</button>
             <button type="button" role="radio" data-mode="viewshed" aria-checked="false">Viewshed</button>
           </div>
           <p class="note" id="mode-note"></p>
@@ -139,6 +145,35 @@
             </label>
           </div>
 
+          <div id="solar-controls" class="stack" hidden>
+            <label class="field">
+              <span>Measure on</span>
+              <select id="surface">
+                <option value="as-built">Roofs and ground as they lie</option>
+                <option value="panels">Tilted panels</option>
+              </select>
+            </label>
+            <div id="panel-fields" class="stack" hidden>
+              <label class="field slider">
+                <span>Panel tilt <output id="tilt-out"></output></span>
+                <input id="tilt" type="range" min="0" max="60" step="1" value="30" />
+              </label>
+              <label class="field">
+                <span>Facing</span>
+                <select id="facing">
+                  <option value="equator" selected>The equator</option>
+                  <option value="180">South</option>
+                  <option value="135">South-east</option>
+                  <option value="225">South-west</option>
+                  <option value="90">East</option>
+                  <option value="270">West</option>
+                  <option value="0">North</option>
+                </select>
+              </label>
+            </div>
+            <p class="note" id="climate-note"></p>
+          </div>
+
           <label class="field" id="grid-field" hidden>
             <span>Analysis cells</span>
             <select id="grid">
@@ -147,6 +182,13 @@
               <option value="256">256 × 256 · finest</option>
             </select>
           </label>
+        </section>
+
+        <section class="group" id="roofs-group" aria-labelledby="roofs-h" hidden>
+          <h2 id="roofs-h">Best roofs</h2>
+          <p class="note" id="roofs-summary"></p>
+          <ol class="roof-list" id="roof-list"></ol>
+          <button id="roofs-csv" type="button" class="btn">Download every roof (CSV)</button>
         </section>
 
         <section class="group" aria-labelledby="view-h">
@@ -172,6 +214,7 @@
 
         <footer class="panel-foot">
           <p id="osm-attribution" hidden>Buildings © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>, ODbL.</p>
+          <p id="pvgis-attribution" hidden>Climate: <a href="https://re.jrc.ec.europa.eu/pvg_tools/" target="_blank" rel="noopener">PVGIS</a> © European Union, 2001–2026.</p>
           <p id="attribution" hidden>Elevation: <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noopener">AWS Terrain Tiles</a> (Mapzen/Tilezen) from USGS 3DEP, SRTM, GMTED2010, EU-DEM, ETOPO1 and others.</p>
           <p><a href="https://github.com/Psybernetic7/ray-tracer" target="_blank" rel="noopener">Source on GitHub</a> · C++17 → WebAssembly</p>
         </footer>

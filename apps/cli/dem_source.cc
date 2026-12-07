@@ -271,6 +271,46 @@ bool load_buildings(dem_options& dem, const std::string& bundled, std::string& e
 }  // namespace
 
 
+bool fetch_pvgis_climate(const dem_options& dem, sky_climate& climate, std::string& error) {
+    if (dem.osm_cache_dir.find('"') != std::string::npos) {
+        error = "the cache path can't contain quotes";
+        return false;
+    }
+    char name[96];
+    std::snprintf(name, sizeof name, "pvgis_%.3f_%.3f.json", dem.region.lat, dem.region.lon);
+    const std::string path = dem.osm_cache_dir + "/" + name;
+    if (!fs::exists(path)) {
+        std::error_code ec;
+        fs::create_directories(dem.osm_cache_dir, ec);
+        // Satellite records reach 2020 in Europe, Africa and Asia (SARAH2) and 2015 in the
+        // Americas (NSRDB); ask for six years and let the server fall back where it must.
+        char url[256];
+        const int last = std::fabs(dem.region.lon + 90) < 75 ? 2015 : 2020;
+        std::snprintf(url, sizeof url,
+                      "https://re.jrc.ec.europa.eu/api/v5_2/MRcalc?lat=%.4f&lon=%.4f&horirrad=1&d2g=1"
+                      "&startyear=%d&endyear=%d&outputformat=json",
+                      dem.region.lat, dem.region.lon, last - 5, last);
+        const std::string part = path + ".part";
+        std::fprintf(stderr, "Climate: asking PVGIS for the measured sunshine...\n");
+        const std::string command = "curl -fsS --max-time 60 -A \"terrain-sun-studio/0.1\" -o \"" + part +
+                                    "\" \"" + url + "\"";
+        if (std::system(command.c_str()) != 0) {
+            fs::remove(part, ec);
+            error = std::string("PVGIS didn't answer (") + url + "); try again, or use --climate GHI,DHI";
+            return false;
+        }
+        fs::rename(part, path, ec);
+    }
+    std::string text;
+    if (!read_text(path, text, error)) return false;
+    if (!parse_pvgis_monthly(text, climate, error)) {
+        std::error_code ec;
+        fs::remove(path, ec);  // Don't keep an error page in the cache
+        return false;
+    }
+    return true;
+}
+
 bool load_dem(terrain_options& opts, int thread_count, std::string& error) {
     dem_options& dem = opts.dem;
     if (!dem.requested())
@@ -303,6 +343,7 @@ bool load_dem(terrain_options& opts, int thread_count, std::string& error) {
         dem.snow_line_m = 0;
         dem.palette     = terrain_palette::urban;
         dem.buildings   = true;
+        dem.climate     = city_climate(*c);
         bundled = std::string(RT_DATA_DIR) + "/cities/" + c->name + ".png";
     } else {
         char label[96];

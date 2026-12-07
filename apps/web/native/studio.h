@@ -8,6 +8,8 @@
 #include "analysis/overlay.h"
 #include "analysis/scalar_map.h"
 #include "analysis/sun_hours.h"
+#include "analysis/roof_report.h"
+#include "analysis/solar_yield.h"
 #include "analysis/viewshed.h"
 #include "city/cities.h"
 #include "city/osm.h"
@@ -43,7 +45,10 @@
 //                                           -> viewshed map (also depends on the observer)
 //   terrain, mode, observer -> scene BVH (mesh + skirt + plain + observer marker)
 //   anything visible        -> the accumulated image
-enum class studio_mode { render, sun_hours, irradiance, viewshed };
+// irradiance is the full solar estimate (beam, diffuse and reflected light, calibrated to the
+// place's climate where known); access is the share of the open-sky total each spot keeps.
+// Numbered as the page sends them, so new modes go at the end.
+enum class studio_mode { render, sun_hours, irradiance, viewshed, access };
 
 // What lies under a point of the image.
 struct pick_result {
@@ -125,6 +130,7 @@ class studio {
                                            std::move(grid), resolution);
         opts.dem.palette = terrain_palette::urban;
         opts.dem.footprints = make_shared<const std::vector<building_footprint>>(std::move(osm.footprints));
+        opts.dem.climate = city_climate(c);
         build(opts);
         return true;
     }
@@ -254,6 +260,8 @@ class studio {
         grid.reset();
         horizons.reset();
         result.reset();
+        solar.reset();
+        roofs_cache.reset();
         observer_cell_x = observer_cell_y = -1;
         if (current_mode != studio_mode::render) {
             analysis_dirty = true;
@@ -312,7 +320,9 @@ class studio {
         } else {
             if (!horizons) {
                 const auto start = clock::now();
-                horizons.emplace(*grid, *mesh, horizon_map::default_directions, thread_count);
+                horizons.emplace(*grid, *mesh, has_buildings() ? horizon_map::city_directions
+                                                               : horizon_map::default_directions,
+                                 thread_count);
                 stats.horizon_seconds = seconds_since(start);
                 stats.horizon_rays = horizons->rays();
             }
@@ -324,9 +334,13 @@ class studio {
             // No rays here at all: every sun position is a lookup in the horizon map, which is
             // why moving the latitude slider is instant once the map exists.
             const auto start = clock::now();
-            const sun_quantity quantity = current_mode == studio_mode::irradiance
-                ? sun_quantity::irradiance : sun_quantity::hours;
-            result = sun_hours_from_horizons(*grid, *horizons, samples, quantity, thread_count);
+            if (current_mode == studio_mode::sun_hours) {
+                result = sun_hours_from_horizons(*grid, *horizons, samples, sun_quantity::hours, thread_count);
+            } else {
+                solar = solar_from_horizons(*grid, *horizons, samples, surface, opts.dem.climate, thread_count);
+                roofs_cache.reset();
+                result = current_mode == studio_mode::irradiance ? solar->global : solar->access;
+            }
             stats.analysis_seconds = seconds_since(start);
         }
 
@@ -334,6 +348,45 @@ class studio {
         analysis_dirty = false;
         scene_dirty = true;  // Hang the new result on the material, and move the observer marker
         view_changed();
+    }
+
+    // --- Solar estimate -----------------------------------------------------------------
+
+    // Measure on the surfaces as they lie, or on panels at a tilt and compass direction.
+    void set_surface(bool panels, double tilt, double azimuth) {
+        tilt = std::clamp(tilt, 0.0, 90.0);
+        if (panels == surface.panels && tilt == surface.tilt && azimuth == surface.azimuth) return;
+        surface.panels = panels;
+        surface.tilt = tilt;
+        surface.azimuth = azimuth;
+        if (current_mode == studio_mode::irradiance || current_mode == studio_mode::access) {
+            analysis_dirty = true;
+            view_changed();
+        }
+    }
+    const surface_orientation& surface_settings() const { return surface; }
+
+    // The climate the estimate is calibrated to: a bundled city's records, or none (clear sky).
+    const sky_climate& climate() const { return opts.dem.climate; }
+
+    // Every roof's estimate from the last solar analysis, best first. Empty without one.
+    const std::vector<roof_summary>& roofs() {
+        static const std::vector<roof_summary> none;
+        if (!solar || !grid || !model) return none;
+        if (!roofs_cache)
+            roofs_cache = roof_report(*grid, *solar, model->city, opts.dem.region, roof_settings{});
+        return *roofs_cache;
+    }
+
+    // The estimate for the roof a building piece belongs to, or nullptr.
+    const roof_summary* roof_of(int building) {
+        if (!model || building < 0 || size_t(building) >= model->city.buildings.size()) return nullptr;
+        const building_info& b = model->city.buildings[size_t(building)];
+        const int64_t id = b.parent_osm_id ? b.parent_osm_id : b.osm_id;
+        const bool relation = b.parent_osm_id ? b.parent_relation : b.osm_relation;
+        for (const roof_summary& r : roofs())
+            if (r.osm_id == id && r.osm_relation == relation) return &r;
+        return nullptr;
     }
 
     // The current analysis result, if there is one, and its summary.
@@ -439,6 +492,9 @@ class studio {
     interval heights;
     std::optional<analysis_grid> grid;
     std::optional<horizon_map> horizons;
+    std::optional<solar_maps> solar;   // The last solar analysis, for roof reports
+    std::optional<std::vector<roof_summary>> roofs_cache;
+    surface_orientation surface;
     int grid_cells = 160;
 
     // Tiles and buildings arriving for a region.
@@ -499,6 +555,7 @@ class studio {
     static overlay_kind overlay_kind_of(studio_mode m) {
         if (m == studio_mode::viewshed)   return overlay_kind::viewshed;
         if (m == studio_mode::irradiance) return overlay_kind::irradiance;
+        // Access shares viridis with sun-hours: brighter means more sun, in both.
         return overlay_kind::sun_hours;
     }
 
@@ -542,6 +599,8 @@ class studio {
         grid.reset();
         horizons.reset();
         result.reset();
+        solar.reset();
+        roofs_cache.reset();
         observer_cell_x = observer_cell_y = -1;
         analysis_dirty = true;
         scene_dirty = true;
@@ -560,7 +619,8 @@ class studio {
     }
 
     void sun_analysis_changed() {
-        if (current_mode == studio_mode::sun_hours || current_mode == studio_mode::irradiance) {
+        if (current_mode == studio_mode::sun_hours || current_mode == studio_mode::irradiance ||
+            current_mode == studio_mode::access) {
             analysis_dirty = true;
             view_changed();
         }
@@ -604,8 +664,8 @@ class studio {
         if (current_mode == studio_mode::render || !result) {
             model->set_overlay(nullptr);
         } else {
-            model->set_overlay([this](double u, double v, const color& base) {
-                return overlay_albedo(colors, result->sample(u, v), base);
+            model->set_overlay([this](double u, double v, int object, const color& base) {
+                return overlay_albedo(colors, grid->sample_on(*result, u, v, object), base);
             });
         }
         scene_dirty = false;

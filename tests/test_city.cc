@@ -385,3 +385,32 @@ TEST_CASE("smoothing a heightfield flattens steps and keeps flat ground flat") {
     for (int i = 1; i < 32; i++)
         CHECK(field.at(i, 5) >= field.at(i - 1, 5));  // Still monotone: no ringing
 }
+
+TEST_CASE("overpass: roof shape and heritage flags, inherited by building parts") {
+    const std::string json = std::string("{\"elements\":[") +
+        "{\"type\":\"way\",\"id\":1,\"tags\":{\"building\":\"yes\",\"roof:shape\":\"flat\"},\"geometry\":" +
+            square_geometry(47.0, 8.0, 0.0001) + "}," +
+        "{\"type\":\"way\",\"id\":2,\"tags\":{\"building\":\"house\",\"roof:shape\":\"gabled\"},\"geometry\":" +
+            square_geometry(47.001, 8.0, 0.0001) + "}," +
+        "{\"type\":\"way\",\"id\":3,\"tags\":{\"building\":\"church\",\"heritage\":\"2\"},\"geometry\":" +
+            square_geometry(47.002, 8.0, 0.001) + "}," +
+        "{\"type\":\"way\",\"id\":4,\"tags\":{\"building:part\":\"yes\",\"height\":\"30\"},\"geometry\":" +
+            square_geometry(47.0022, 8.0002, 0.0003) + "}," +
+        "{\"type\":\"way\",\"id\":5,\"tags\":{\"building\":\"yes\",\"heritage\":\"no\"},\"geometry\":" +
+            square_geometry(47.004, 8.0, 0.0001) + "}" +
+        "]}";
+    osm_buildings osm;
+    REQUIRE(parse_overpass_buildings(json, osm));
+    auto by_id = [&](int64_t id) -> const building_footprint& {
+        for (const auto& f : osm.footprints) if (f.osm_id == id) return f;
+        FAIL("missing id " << id);
+        return osm.footprints.front();
+    };
+    CHECK(by_id(1).roof == roof_kind::flat);
+    CHECK(by_id(2).roof == roof_kind::pitched);
+    CHECK(by_id(5).roof == roof_kind::unknown);
+    CHECK_FALSE(by_id(1).heritage);
+    CHECK_FALSE(by_id(5).heritage);  // heritage=no
+    CHECK(by_id(4).heritage);        // A part of the listed church (its outline, 3, is replaced)
+    CHECK(by_id(4).parent_osm_id == 3);
+}

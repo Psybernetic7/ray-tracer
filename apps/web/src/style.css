@@ -163,7 +163,7 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
-.segmented { display: grid; grid-template-columns: repeat(4, 1fr); background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 2px; gap: 2px; }
+.segmented { display: grid; grid-template-columns: repeat(5, 1fr); background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 2px; gap: 2px; }
 .segmented button {
   background: transparent; color: var(--muted);
   border: 0; border-radius: 4px;
@@ -179,6 +179,29 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .check small { color: var(--muted); }
 
 .presets { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.roof-list { list-style: none; margin: 0 0 10px; padding: 0; font-size: 12px; }
+.roof-list li { display: grid; grid-template-columns: 1.6em 1fr auto; gap: 6px; padding: 5px 0; border-bottom: 1px solid var(--line); }
+.roof-list .rank { color: var(--muted); font-variant-numeric: tabular-nums; }
+.roof-list .what small { display: block; color: var(--muted); }
+.roof-list .kwh { text-align: right; font-variant-numeric: tabular-nums; }
+.roof-list .kwh strong { color: var(--accent); font-weight: 600; }
+
+.roof-card {
+  position: absolute; right: 12px; top: 56px; width: 270px;
+  background: var(--chip); backdrop-filter: blur(6px);
+  border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 12px 14px; font-size: 12px; color: var(--text);
+}
+.roof-card h3 { margin: 0 24px 2px 0; font-size: 14px; }
+.roof-card .sub { color: var(--muted); margin: 0 0 8px; }
+.roof-card dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; margin: 0 0 8px; }
+.roof-card dt { color: var(--muted); }
+.roof-card dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.roof-card .big { font-size: 20px; color: var(--accent); font-weight: 600; margin: 0 0 6px; }
+.roof-card .warn { color: #f0b86e; margin: 0 0 6px; }
+.roof-card .fine { color: var(--muted); margin: 0; }
+.roof-close { position: absolute; top: 6px; right: 8px; background: none; border: 0; color: var(--muted); font-size: 18px; cursor: pointer; }
 .presets button { font-size: 12px; padding: 4px 8px; }
 
 .stats summary { cursor: pointer; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; font-weight: 600; }
@@ -198,4 +221,5 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
   .panel { border-left: 0; border-top: 1px solid var(--line); overflow: visible; }
   .legend { width: 170px; }
   .hint { display: none; }
+  .roof-card { top: auto; bottom: 12px; left: 12px; right: 12px; width: auto; }
 }

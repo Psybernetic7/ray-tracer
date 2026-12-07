@@ -7,8 +7,8 @@
 // samples, and each one is shown, so the noise visibly melts away. Messages are handled
 // between passes, so a new setting interrupts the refinement within one pass.
 
-import type { FromWorker, Info, Mode, Pick, PlaceInfo, TerrainRequest, ToWorker } from './protocol';
-import { MODE_INDEX } from './protocol';
+import type { FromWorker, Info, Mode, Pick, PlaceInfo, RoofInfo, TerrainRequest, ToWorker } from './protocol';
+import { MODE_INDEX, SOLAR_MODES } from './protocol';
 
 // The parts of the embind module this uses (see apps/web/native/bindings.cc).
 interface Studio {
@@ -25,6 +25,8 @@ interface Studio {
   setSunTime(day: number, hour: number): { elevation: number; azimuth: number };
   sun(): { elevation: number; azimuth: number };
   setMode(mode: number): void;
+  setSurface(panels: boolean, tilt: number, azimuth: number): void;
+  roofs(): RoofInfo[];
   setLatitude(degrees: number): void;
   setGridSize(cells: number): void;
   setObserver(u: number, v: number): boolean;
@@ -107,6 +109,7 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
         mode = msg.mode;
         studio.setMode(MODE_INDEX[mode]);
         sendInfo();
+        sendRoofs();
         restart();
         break;
       case 'latitude':
@@ -120,6 +123,10 @@ scope.onmessage = (event: MessageEvent<ToWorker>) => {
         break;
       case 'observerHeight':
         studio.setObserverHeight(msg.metres);
+        restart();
+        break;
+      case 'surface':
+        studio.setSurface(msg.panels, msg.tilt, msg.azimuth);
         restart();
         break;
       case 'pick':
@@ -187,6 +194,12 @@ function analysisText(): string {
   return 'Measuring horizons for a year of sun…';
 }
 
+// After a solar analysis: every roof's estimate, for the ranked list and the CSV.
+function sendRoofs() {
+  if (!studio) return;
+  post({ type: 'roofs', roofs: SOLAR_MODES.includes(mode) && studio.info().hasResult ? studio.roofs() : [] });
+}
+
 // One step of work: an analysis if one is due, otherwise one render pass.
 function tick() {
   ticking = false;
@@ -197,6 +210,7 @@ function tick() {
       post({ type: 'status', text: analysisText(), busy: true });
       studio.runAnalysis();
       sendInfo();
+      sendRoofs();
       restart();
     }
 
@@ -357,6 +371,7 @@ async function loadTerrain(request: TerrainRequest) {
 
     hasTerrain = true;
     sendInfo();
+    sendRoofs();
     post({ type: 'sun', ...studio.sun() });
     restart();
   } catch (err) {

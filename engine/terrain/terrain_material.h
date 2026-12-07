@@ -39,7 +39,7 @@ class terrain_material : public material {
     // the albedo the slope and height rules picked. Analysis overlays hang off this, which keeps
     // the material ignorant of what is being overlaid: a heatmap, a viewshed, anything else.
     // Called from every render thread at once, so it must not modify shared state.
-    std::function<color(double u, double v, const color& base)> overlay;
+    overlay_function overlay;
 
     explicit terrain_material(const interval& height_range) : heights(height_range) {}
 
@@ -81,7 +81,7 @@ class terrain_material : public material {
                                                    snow_max_slope, slope));
 
         const color base = lerp_color(ground, snow, snowiness);
-        return overlay ? overlay(rec.u, rec.v, base) : base;
+        return overlay ? overlay(rec.u, rec.v, rec.object_id, base) : base;
     }
 
     static color lerp_color(const color& a, const color& b, double t) {

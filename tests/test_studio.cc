@@ -263,3 +263,58 @@ TEST_CASE("Studio loads a city: buildings stand on the ground, picks find them, 
     s.render_pass(1);
     CHECK(lit_pixels(s.rgba()) > 0);
 }
+
+TEST_CASE("Studio solar estimate: calibrated city climate, roof report, panels and access") {
+    const city& vienna = *find_city("vienna");
+    const geo_region region{vienna.lat, vienna.lon, vienna.extent_km * 1000};
+    auto grid = make_shared<dem_grid>(64, 64);
+    for (float& m : grid->metres) m = 170;
+    std::string geometry = "[";
+    const double corners[5][2] = {{-20, -20}, {20, -20}, {20, 20}, {-20, 20}, {-20, -20}};
+    for (int k = 0; k < 5; k++) {
+        double lat, lon;
+        region.offset(corners[k][0], corners[k][1], lat, lon);
+        char node[96];
+        std::snprintf(node, sizeof node, "%s{\"lat\":%.8f,\"lon\":%.8f}", k ? "," : "", lat, lon);
+        geometry += node;
+    }
+    geometry += "]";
+    const std::string json = "{\"elements\":[{\"type\":\"relation\",\"id\":77,\"tags\":{\"building\":\"yes\","
+                             "\"type\":\"multipolygon\",\"height\":\"30\"},\"members\":[{\"type\":\"way\","
+                             "\"role\":\"outer\",\"geometry\":" + geometry + "}]}]}";
+
+    studio s(2);
+    std::string error;
+    REQUIRE(s.load_city(vienna, grid, json, 64, error));
+    CHECK(s.climate().known);
+    CHECK(s.climate().yearly_ghi() == doctest::Approx(1281).epsilon(0.001));
+    CHECK(s.roofs().empty());  // No solar analysis yet
+
+    s.set_grid_size(64);
+    s.set_mode(studio_mode::irradiance);
+    s.run_analysis();
+    REQUIRE(s.has_result());
+    // The open roof gets the climate's full year (the ground around it a little less).
+    CHECK(s.result_range().max == doctest::Approx(1281).epsilon(0.01));
+    REQUIRE(s.roofs().size() == 1);
+    const roof_summary* roof = s.roof_of(0);
+    REQUIRE(roof != nullptr);
+    CHECK(roof->osm_id == 77);
+    CHECK(roof->osm_relation);
+    CHECK(roof->roof_m2 == doctest::Approx(1600).epsilon(0.01));
+    CHECK(roof->annual_kwh > 0);
+    CHECK(s.roof_of(5) == nullptr);
+
+    // Panels tilted toward the equator: a new analysis, more energy on the roof.
+    const double flat_kwh = roof->annual_kwh;
+    s.set_surface(true, 35, 180);
+    CHECK(s.analysis_pending());
+    s.run_analysis();
+    CHECK(s.roof_of(0)->annual_kwh > 1.05 * flat_kwh);
+
+    // Solar access: fractions, the open roof at 1.
+    s.set_mode(studio_mode::access);
+    s.run_analysis();
+    CHECK(s.result_range().min >= 0);
+    CHECK(s.result_range().max == doctest::Approx(1).epsilon(1e-6));
+}

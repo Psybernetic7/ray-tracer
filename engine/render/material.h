@@ -4,6 +4,12 @@
 #include "rtheader.h"
 #include "geometry/hittable.h"
 
+#include <functional>
+
+// Repaints a diffuse surface with an analysis result: given the hit's surface coordinates, the
+// object it belongs to (a building's id, -1 for terrain) and the colour it would have had.
+using overlay_function = std::function<color(double u, double v, int object, const color& base)>;
+
 class material {
   public:
     virtual ~material() = default;

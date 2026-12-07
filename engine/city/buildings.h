@@ -36,6 +36,18 @@ enum class height_source {
     guessed,  // Nothing in the data; a default for the building type
 };
 
+// What OSM says about the roof's shape. Every roof is modelled flat; this only flags the ones
+// known not to be, whose real yield depends on which way their slopes face.
+enum class roof_kind { unknown, flat, pitched };
+
+inline const char* roof_kind_name(roof_kind r) {
+    switch (r) {
+        case roof_kind::flat:    return "flat";
+        case roof_kind::pitched: return "pitched";
+        default:                 return "unknown";
+    }
+}
+
 inline const char* height_source_name(height_source s) {
     switch (s) {
         case height_source::tagged: return "tagged";
@@ -50,16 +62,24 @@ struct building_footprint {
     double        height_m = 9;      // From the ground to the roof
     height_source height_from = height_source::guessed;
     int64_t       osm_id = 0;        // Way or relation id, for reports and links back to OSM
+    bool          osm_relation = false;     // The id is a relation's (OSM numbers each kind apart)
     int64_t       parent_osm_id = 0; // For a building:part, the outline it belongs to (0: none)
+    bool          parent_relation = false;
+    roof_kind     roof = roof_kind::unknown;
+    bool          heritage = false;  // Listed or protected: panels usually need permission
 };
 
 // What is known about each building once it stands in the scene. Its index in
 // city_buildings::buildings is the object id its triangles report on a hit.
 struct building_info {
     int64_t osm_id = 0;
+    bool    osm_relation = false;
     int64_t parent_osm_id = 0;
+    bool    parent_relation = false;
     double  height_m = 0;
     height_source height_from = height_source::guessed;
+    roof_kind roof = roof_kind::unknown;
+    bool    heritage = false;
     double  footprint_m2 = 0;    // Roof area, courtyards excluded (inside the terrain only)
     bool    clipped = false;     // Cut off at the edge of the terrain
     double  ground_y = 0;        // World height of the lowest ground under the footprint
@@ -72,7 +92,7 @@ struct building_info {
 class building_material : public material {
   public:
     color albedo;
-    std::function<color(double u, double v, const color& base)> overlay;
+    overlay_function overlay;
 
     explicit building_material(const color& albedo) : albedo(albedo) {}
 
@@ -93,7 +113,7 @@ class building_material : public material {
 
   private:
     color albedo_at(const hit_record& rec) const {
-        return overlay ? overlay(rec.u, rec.v, albedo) : albedo;
+        return overlay ? overlay(rec.u, rec.v, rec.object_id, albedo) : albedo;
     }
 };
 
@@ -185,9 +205,13 @@ inline city_buildings extrude_buildings(const std::vector<building_footprint>& f
         const int id = int(city.buildings.size());
         building_info info;
         info.osm_id = fp.osm_id;
+        info.osm_relation = fp.osm_relation;
+        info.parent_relation = fp.parent_relation;
         info.parent_osm_id = fp.parent_osm_id;
         info.height_m = fp.height_m;
         info.height_from = fp.height_from;
+        info.roof = fp.roof;
+        info.heritage = fp.heritage;
         info.footprint_m2 = triangles_area(roof);
         info.clipped = !inside;
         if (!inside) city.clipped++;

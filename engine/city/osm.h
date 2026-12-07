@@ -237,6 +237,7 @@ inline bool parse_overpass_buildings(const std::string& text, osm_buildings& out
         // Height, by the Simple 3D Buildings rules.
         building_footprint base;
         base.osm_id = int64_t(e.number_or("id", 0));
+        base.osm_relation = type == "relation";
         double metres, levels, roof_levels = 0;
         if (parse_length(tags->string_or("height"), metres) && metres > 0) {
             base.height_m = metres;
@@ -249,6 +250,11 @@ inline bool parse_overpass_buildings(const std::string& text, osm_buildings& out
             base.height_m = default_height(is_part ? part : building);
             base.height_from = height_source::guessed;
         }
+        const std::string shape = tags->string_or("roof:shape");
+        if (!shape.empty()) base.roof = shape == "flat" ? roof_kind::flat : roof_kind::pitched;
+        const std::string heritage = tags->string_or("heritage");
+        base.heritage = (!heritage.empty() && heritage != "no") ||
+                        tags->string_or("listed_status").size() > 0;
 
         // Each outer ring becomes a footprint, taking the inner rings that lie inside it.
         for (auto& outer : outers) {
@@ -263,7 +269,8 @@ inline bool parse_overpass_buildings(const std::string& text, osm_buildings& out
     }
 
     // Outlines that building:parts fill in are drawn by their parts instead. Each part is
-    // linked to the outline around it, so a report can add a building's parts back together.
+    // linked to the outline around it, so a report can add a building's parts back together,
+    // and inherits what the outline says about protection (parts rarely repeat it).
     std::vector<char> has_parts(found.size(), 0);
     for (candidate& part : found) {
         if (!part.is_part) continue;
@@ -272,6 +279,8 @@ inline bool parse_overpass_buildings(const std::string& text, osm_buildings& out
             if (found[i].is_part || !contains(found[i].fp.outer, centre)) continue;
             has_parts[i] = 1;
             part.fp.parent_osm_id = found[i].fp.osm_id;
+            part.fp.parent_relation = found[i].fp.osm_relation;
+            part.fp.heritage = part.fp.heritage || found[i].fp.heritage;
             break;
         }
     }
