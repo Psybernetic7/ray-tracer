@@ -44,7 +44,7 @@ struct options {
 static void print_usage() {
     std::cerr <<
         "Usage: rt-cli [options]            render a scene\n"
-        "       rt-cli analyze [options]    sun-hours and viewshed analysis (see rt-cli analyze --help)\n"
+        "       rt-cli analyze [options]    sun-hours, solar energy and viewsheds (see rt-cli analyze --help)\n"
         "\n"
         "  --scene NAME   terrain | showcase (default terrain)\n"
         "  --width N      image width in pixels (default 1200)\n"
@@ -54,9 +54,9 @@ static void print_usage() {
         "  --no-bvh       intersect objects linearly instead of through a BVH\n"
         "  --quiet        don't print progress\n"
         "  --out PATH     output image, .png or .ppm (default image.png)\n"
+        "  --no-sun       light with the sky alone, no sun or shadow rays\n"
         "\n"
         "Terrain scene options:\n" << terrain_usage <<
-        "  --no-sun       light with the sky alone, no sun or shadow rays\n"
         "\n"
         "Sun by date and time (at the terrain's latitude):\n"
         "  --day N        day of the year, 1-365 (172 = 21 June)\n"

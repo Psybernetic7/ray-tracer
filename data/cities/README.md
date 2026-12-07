@@ -33,7 +33,7 @@ diffuse irradiation on level ground, from the EU's
 | `manhattan` | PVGIS-NSRDB | 2010–2015 | 1,427 | 43% |
 | `sf-russian-hill` | PVGIS-NSRDB | 2010–2015 | 1,806 | 27% |
 
-A clear sky every day would give Vienna about 1,860 kWh/m², 45% too much. With the climate
+A clear sky every day would give Vienna 1,717 kWh/m², a third too much. With the climate
 applied, an open flat roof gets the measured 1,281, and a 35° south-facing panel gets 1,436,
 against the 1,476 PVGIS itself computes for that plane (−2.7%). The gap comes from the isotropic
 sky model: PVGIS brightens the sky around the sun, which favours tilted panels.

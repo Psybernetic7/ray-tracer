@@ -306,11 +306,15 @@ TEST_CASE("Studio solar estimate: calibrated city climate, roof report, panels a
     CHECK(s.roof_of(5) == nullptr);
 
     // Panels tilted toward the equator: a new analysis, more energy on the roof.
+    // Only lookups: the horizon map is kept, so its timing and ray count stay as they were.
     const double flat_kwh = roof->annual_kwh;
+    const studio_stats before = s.statistics();
     s.set_surface(true, 35, 180);
     CHECK(s.analysis_pending());
     s.run_analysis();
     CHECK(s.roof_of(0)->annual_kwh > 1.05 * flat_kwh);
+    CHECK(s.statistics().horizon_seconds == before.horizon_seconds);
+    CHECK(s.statistics().horizon_rays == before.horizon_rays);
 
     // Solar access: fractions, the open roof at 1.
     s.set_mode(studio_mode::access);
